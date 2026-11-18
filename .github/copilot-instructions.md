@@ -255,7 +255,7 @@ Use admin commands:
 1. Create `cogs/my_feature.py` with a Cog class
 2. Implement `setup(bot)` that calls `await bot.add_cog(MyFeature(bot))`
 3. Restart bot or use `!cog load my_feature` command
-4. Cogs are auto-discovered by `load_all_cogs()` in `main.py`
+4. Cogs are auto-discovered by `ObamaBot.load_all_cogs()` in `bot.py`
 
 ## Common Gotchas & Patterns
 
@@ -272,7 +272,7 @@ async def setup(bot):
 ### Message Filtering
 
 In `on_message` listeners, always check:
-- `if message.author == bot.user or message.author.bot: return` (in main.py)
+- `if message.author == bot.user or message.author.bot: return` (in `bot.py`)
 - `if string.startswith(PREFIX): return` (to skip command prefixes in listeners)
 
 ## Review Checklist
@@ -293,7 +293,10 @@ Before committing:
 
 ## File Organization Reference
 
-- `main.py`: Bot initialization, cog loader, global event handlers
+- `main.py`: Entry point. Checks required env vars, initializes the database, and runs the bot and API server together
+- `bot.py`: The `ObamaBot` bot class: intents, per server command checks, cog loading, global events
+- `api.py`: FastAPI app factory (`create_app(bot)`) with read-only stats routes. The bot is passed in and read through a dependency, so the API can be removed by deleting this file and its line in `main.py`
+- `cogs/admin.py`: `!cog` and `!sync` bot management commands
 - `utils/logging_config.py`: JSON logging setup with EST timezone
 - `utils/db_helper.py`: PostgreSQL connection pool and initialization helpers
 - `cogs/`: Modular feature Cogs (auto-loaded)

@@ -95,7 +95,7 @@ class Admin(commands.Cog):
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
     async def sync_command(
-        self, ctx: commands.Context, spec: str | None = None
+        self, ctx: commands.Context, *, spec: str | None = None
     ) -> None:
         """
         Syncs slash commands with Discord.

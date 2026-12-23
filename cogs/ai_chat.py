@@ -1,8 +1,8 @@
 """
 Obama AI Cog for ObamaBot by Vincent Paone https://github.com/vpaone59
 
-This cog allows users to interact with an AI that generates responses in the style of Barack Obama.
-Includes conversation memory and user customization support.
+Chat with an AI that replies in the style of Barack Obama, using Ollama.
+Remembers the recent conversation with each user.
 """
 
 import asyncio
@@ -12,40 +12,42 @@ import time
 from pathlib import Path
 
 import discord
+import httpx
 import ollama
+import psycopg2
 from discord import Interaction, app_commands
 from discord.ext import commands
 
-from utils.conversation_manager import ConversationManager
+from utils.conversations import get_recent_messages, save_exchange
 from utils.logging_config import create_new_logger
 
 logger = create_new_logger(__name__)
 
-# Configuration
 OLLAMA_API_URL = os.getenv("OLLAMA_API_URL", "localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:1b")
-OLLAMA_TEMPERATURE = 0.7
-OLLAMA_NUM_CTX = 2048
+OLLAMA_OPTIONS = {"temperature": 0.7, "num_ctx": 2048}
+OLLAMA_TIMEOUT_SECONDS = 60
+# Errors from an unreachable, slow or failing Ollama server
+OLLAMA_ERRORS = (ollama.ResponseError, ConnectionError, httpx.HTTPError)
 
-# Load system prompt from file or fallback
 SYSTEM_PROMPT_FILE = Path("./system_prompt.txt")
 FALLBACK_SYSTEM_PROMPT = (
     "You are Barack Obama, the 44th President of the United States."
 )
 
+# Older messages are cut to this length so long ones don't crowd out the context window
+MAX_HISTORY_MESSAGE_CHARS = 500
+DISCORD_MESSAGE_LIMIT = 2000
+FAILED_REPLY = "I'm unable to generate a response right now. Please try again."
+
 
 def load_system_prompt() -> str:
-    """Load system prompt from file or return fallback."""
-    if SYSTEM_PROMPT_FILE.exists():
-        try:
-            prompt = SYSTEM_PROMPT_FILE.read_text(encoding="utf-8")
-            logger.info("Loaded system prompt from %s", SYSTEM_PROMPT_FILE)
-            return prompt
-        except (OSError, UnicodeDecodeError):
-            logger.warning("Failed to load system prompt file")
-            return FALLBACK_SYSTEM_PROMPT
-    else:
-        logger.debug("System prompt file not found, using fallback")
+    try:
+        return SYSTEM_PROMPT_FILE.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        logger.warning(
+            "Could not read %s, using the fallback prompt", SYSTEM_PROMPT_FILE
+        )
         return FALLBACK_SYSTEM_PROMPT
 
 
@@ -55,312 +57,133 @@ def strip_speaker_prefix(text: str, user_name: str) -> str:
     return re.sub(pattern, "", text.strip(), flags=re.IGNORECASE).strip()
 
 
+def shorten(content: str) -> str:
+    if len(content) <= MAX_HISTORY_MESSAGE_CHARS:
+        return content
+    return content[:MAX_HISTORY_MESSAGE_CHARS] + "..."
+
+
 class AIChat(commands.Cog):
     """
-    A cog that allows users to interact with an AI that generates responses in the style of Barack Obama.
-    This cog uses the Ollama API to generate responses based on user prompts.
-    Includes conversation memory for context and user customization support.
+    Chat with ObamaBot
     """
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self.client = ollama.Client(host=OLLAMA_API_URL)
-        self.api_available = False
-        self.system_prompt = load_system_prompt()
-
-        logger.info(
-            "AIChat initialized | Ollama URL: %s | Model: %s",
-            OLLAMA_API_URL,
-            OLLAMA_MODEL,
+        self.client = ollama.AsyncClient(
+            host=OLLAMA_API_URL, timeout=OLLAMA_TIMEOUT_SECONDS
         )
+        self.system_prompt = load_system_prompt()
 
     @commands.Cog.listener()
     async def on_ready(self):
         """
-        Runs when the cog is loaded. Checks Ollama API health.
+        Runs when the cog is loaded
         """
         logger.info("%s ready", self.__cog_name__)
-        await self._check_ollama_health()
+        await self.check_model_available()
 
-    async def _check_ollama_health(self):
-        """
-        Check if Ollama API is reachable and model is available.
-        Runs asynchronously without blocking bot startup.
-        """
+    async def check_model_available(self) -> None:
         try:
-            models = await asyncio.get_event_loop().run_in_executor(
-                None, self.client.list
-            )
-            available_models = [m.get("name", "") for m in models.get("models", [])]
+            response = await self.client.list()
+        except OLLAMA_ERRORS:
+            logger.warning("Ollama is not reachable at %s", OLLAMA_API_URL)
+            return
 
-            if OLLAMA_MODEL in available_models:
-                logger.info(
-                    "Ollama API health check passed | Available models: %s",
-                    ", ".join(available_models),
-                )
-                self.api_available = True
-            else:
-                logger.warning(
-                    "Model %s not available | Available: %s",
-                    OLLAMA_MODEL,
-                    ", ".join(available_models),
-                )
-                self.api_available = False
-        except (ollama.RequestError, ollama.ResponseError):
-            logger.error(
-                "Ollama API health check failed | URL: %s",
-                OLLAMA_API_URL,
+        models = [model.model for model in response.models]
+        if OLLAMA_MODEL in models:
+            logger.info("Ollama model %s is available", OLLAMA_MODEL)
+        else:
+            logger.warning(
+                "Ollama model %s not found | Available: %s",
+                OLLAMA_MODEL,
+                ", ".join(models),
             )
-            self.api_available = False
 
     @app_commands.command(name="askobama", description="Ask ObamaBot a question")
-    async def ai_chat_slash_command(self, interaction: Interaction, query: str):
-        """
-        Generate a response to the user's input prompt when they run this command.
-        Includes conversation history for context.
-        """
-        logger.info(
-            "Slash command 'askobama' invoked by %s | Query: %s",
-            interaction.user,
-            query[:100],
-        )
+    async def askobama(self, interaction: Interaction, query: str) -> None:
         await interaction.response.defer()
-
-        try:
-            # Get or create user record
-            user = ConversationManager.get_or_create_user(
-                interaction.user.id, interaction.user.name
-            )
-            logger.debug(
-                "User record | ID: %s | Name: %s",
-                user["discord_id"],
-                user["display_name"],
-            )
-
-            # Get conversation history
-            history = ConversationManager.get_conversation_history(interaction.user.id)
-            logger.info(
-                "Retrieved conversation history | User: %s | Messages: %d | IDs: %s",
-                interaction.user.name,
-                len(history),
-                [msg.get("content", "")[:30] for msg in history],
-            )
-
-            # Generate response with conversation context
-            response_text = await asyncio.get_event_loop().run_in_executor(
-                None,
-                self.generate_ai_response,
-                query,
-                interaction.user.id,
-                interaction.user.name,
-                user,
-                history,
-            )
-
-            if not response_text or response_text.isspace():
-                logger.warning(
-                    "Empty response from AI | Query: %s | API available: %s",
-                    query[:100],
-                    self.api_available,
-                )
-                response_text = (
-                    "I'm unable to generate a response right now. Please try again."
-                )
-
-            # Store the exchange in conversation history
-            ConversationManager.add_message_to_history(
-                interaction.user.id, "user", query
-            )
-            ConversationManager.add_message_to_history(
-                interaction.user.id, "assistant", response_text
-            )
-
-            await interaction.followup.send(response_text)
-            logger.info(
-                "Response sent successfully | User: %s | Length: %d chars",
-                interaction.user,
-                len(response_text),
-            )
-
-        except discord.DiscordException:
-            logger.exception(
-                "Discord error in ai_chat_slash_command for user %s", interaction.user
-            )
-            await interaction.followup.send(
-                "An error occurred while processing your request."
-            )
+        reply = await self.reply_to(interaction.user, query)
+        await interaction.followup.send(reply)
 
     @commands.command(aliases=["obama", "askobama"])
-    async def chat(self, ctx: commands.Context, *, query: str | None = None):
+    async def chat(self, ctx: commands.Context, *, query: str | None = None) -> None:
         """
-        Prefix activated AI chat command. Includes conversation history for context.
+        Ask ObamaBot a question, e.g. !obama What do you think about pineapple on pizza?
         """
-        logger.info(
-            "Prefix command 'chat' invoked by %s | Query: %s",
-            ctx.author,
-            query[:100] if query else "None",
-        )
+        if not query or query.isspace():
+            await ctx.send(
+                "Please provide a question after the command. Example: `!obama What do you think about climate change?`"
+            )
+            return
+
+        async with ctx.typing():
+            reply = await self.reply_to(ctx.author, query)
+        await ctx.send(reply)
+
+    async def reply_to(self, user: discord.abc.User, query: str) -> str:
+        """
+        Generate a reply to a user's message with their recent history, and save the exchange.
+        """
+        try:
+            history = await asyncio.to_thread(get_recent_messages, user.id)
+        except psycopg2.Error:
+            logger.exception("Could not load conversation history for user %s", user.id)
+            history = []
+
+        reply = await self.generate_reply(query, user.display_name, history)
+        if not reply:
+            return FAILED_REPLY
 
         try:
-            if not query or query.isspace():
-                await ctx.send(
-                    "Please provide a question after the command. Example: `!obama What do you think about climate change?`"
-                )
-                logger.warning("Chat command invoked without query by %s", ctx.author)
-                return
-
-            # Get or create user record
-            user = ConversationManager.get_or_create_user(
-                ctx.author.id, ctx.author.name
+            await asyncio.to_thread(
+                save_exchange, user.id, user.display_name, query, reply
             )
-            logger.debug(
-                "User record | ID: %s | Name: %s",
-                user["discord_id"],
-                user["display_name"],
-            )
+        except psycopg2.Error:
+            logger.exception("Could not save conversation for user %s", user.id)
 
-            # Get conversation history
-            history = ConversationManager.get_conversation_history(ctx.author.id)
-            logger.info(
-                "Retrieved conversation history | User: %s | Messages: %d | IDs: %s",
-                ctx.author.name,
-                len(history),
-                [msg.get("content", "")[:30] for msg in history],
-            )
+        return reply[:DISCORD_MESSAGE_LIMIT]
 
-            # Defer typing to show the bot is working
-            async with ctx.typing():
-                response_text = await asyncio.get_event_loop().run_in_executor(
-                    None,
-                    self.generate_ai_response,
-                    query,
-                    ctx.author.id,
-                    ctx.author.name,
-                    user,
-                    history,
-                )
-
-            if not response_text or response_text.isspace():
-                logger.warning(
-                    "Empty response from AI | Query: %s | API available: %s",
-                    query[:100],
-                    self.api_available,
-                )
-                response_text = (
-                    "I'm unable to generate a response right now. Please try again."
-                )
-
-            # Store the exchange in conversation history
-            ConversationManager.add_message_to_history(ctx.author.id, "user", query)
-            ConversationManager.add_message_to_history(
-                ctx.author.id, "assistant", response_text
-            )
-
-            await ctx.send(response_text)
-            logger.info(
-                "Response sent successfully | User: %s | Length: %d chars",
-                ctx.author,
-                len(response_text),
-            )
-
-        except discord.DiscordException:
-            logger.exception("Discord error in chat command for user %s", ctx.author)
-            await ctx.send("An error occurred while processing your request.")
-
-    def generate_ai_response(
-        self,
-        prompt: str,
-        discord_id: int,
-        user_name: str,
-        user: dict,
-        conversation_history: list,
+    async def generate_reply(
+        self, query: str, user_name: str, history: list[dict[str, str]]
     ) -> str:
         """
-        Generate a response from the Ollama API using conversation context and user data.
-        This runs in a separate thread via run_in_executor.
-
-        Args:
-            prompt: User's current message
-            discord_id: User's Discord ID
-            user_name: User's Discord display name
-            user: User record from database
-            conversation_history: List of previous messages in conversation
-
-        Returns:
-            Generated response text, or empty string on failure
+        Ask the model for a reply. Returns an empty string if Ollama fails.
         """
-        logger.info(
-            "Generating AI response | User: %s | Discord ID: %s | Model: %s",
-            user_name,
-            discord_id,
-            OLLAMA_MODEL,
-        )
-        response_text = ""
-        start_time = time.time()
+        messages = [
+            {
+                "role": "system",
+                "content": self.system_prompt.replace("{USER_NAME}", user_name),
+            },
+            *(
+                {"role": message["role"], "content": shorten(message["content"])}
+                for message in history
+            ),
+            {"role": "user", "content": query},
+        ]
 
+        start = time.perf_counter()
         try:
-            system_prompt = self.system_prompt.replace("{USER_NAME}", user_name)
-
-            # Send history as role-tagged messages so the model replies in a
-            # conversation instead of continuing a "name: text" transcript
-            messages = [
-                {"role": "system", "content": system_prompt},
-                *ConversationManager.format_history_as_messages(conversation_history),
-                {"role": "user", "content": prompt},
-            ]
-
-            logger.info(
-                "Sending to Ollama | User: %s | History messages: %d",
-                user_name,
-                len(conversation_history),
+            response = await self.client.chat(
+                model=OLLAMA_MODEL, messages=messages, options=OLLAMA_OPTIONS
             )
+        except OLLAMA_ERRORS:
+            logger.exception("Ollama chat request failed | Model: %s", OLLAMA_MODEL)
+            return ""
 
-            response = self.client.chat(
-                model=OLLAMA_MODEL,
-                messages=messages,
-                stream=False,
-                options={"temperature": OLLAMA_TEMPERATURE, "num_ctx": OLLAMA_NUM_CTX},
-            )
-
-            response_text = strip_speaker_prefix(
-                response.message.content or "", user_name
-            )
-            elapsed_time = time.time() - start_time
-
-            if response_text:
-                logger.info(
-                    "AI response generated | User: %s | Length: %d chars | Time: %.2fs",
-                    user_name,
-                    len(response_text),
-                    elapsed_time,
-                )
-            else:
-                logger.warning(
-                    "Empty response from Ollama | User: %s | Model: %s | Time: %.2fs",
-                    user_name,
-                    OLLAMA_MODEL,
-                    elapsed_time,
-                )
-
-        except ollama.ResponseError as e:
-            logger.error(
-                "Ollama API response error | User: %s | Status: %s | Error: %s",
-                user_name,
-                getattr(e, "status_code", "unknown"),
-                e.error if hasattr(e, "error") else str(e),
-            )
-        except ollama.RequestError:
-            logger.error("Ollama API request error | User: %s", user_name)
-        except (OSError, TimeoutError, ValueError) as e:
-            logger.error(
-                "Error in generate_ai_response | User: %s | Type: %s",
-                user_name,
-                type(e).__name__,
-            )
-
-        return response_text
+        reply = strip_speaker_prefix(response.message.content or "", user_name)
+        logger.info(
+            "AI reply generated | Model: %s | History: %d | Length: %d | Time: %.2fs",
+            OLLAMA_MODEL,
+            len(history),
+            len(reply),
+            time.perf_counter() - start,
+        )
+        return reply
 
 
 async def setup(bot: commands.Bot):
-    """Setup function for the AIChat cog"""
+    """
+    Add the cog to the bot
+    """
     await bot.add_cog(AIChat(bot))

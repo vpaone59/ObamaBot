@@ -235,7 +235,7 @@ Load with: `with open("./dynamic/fish_data.json", "r") as file: data = json.load
 cp .env-example .env
 # Edit .env with your DISCORD_TOKEN, PREFIX and DATABASE_* values
 uv sync
-uv run python main.py
+uv run --env-file .env main.py
 ```
 View logs: `./logs/bot.log`
 

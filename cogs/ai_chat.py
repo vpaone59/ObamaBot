@@ -26,7 +26,6 @@ OLLAMA_API_URL = os.getenv("OLLAMA_API_URL", "localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:1b")
 OLLAMA_TEMPERATURE = 0.7
 OLLAMA_NUM_CTX = 2048
-PAUL_DISCORD_ID = os.getenv("PAUL_DISCORD_ID")
 
 # Load system prompt from file or fallback
 SYSTEM_PROMPT_FILE = Path("./system_prompt.txt")
@@ -56,22 +55,6 @@ def strip_speaker_prefix(text: str, user_name: str) -> str:
     return re.sub(pattern, "", text.strip(), flags=re.IGNORECASE).strip()
 
 
-def generate_special_user_rules() -> str:
-    """Generate special user rules (e.g., for Paul)."""
-    rules = []
-
-    if PAUL_DISCORD_ID:
-        try:
-            paul_id = int(PAUL_DISCORD_ID)
-            rules.append(
-                f"- If the message author's ID is {paul_id} (Paul), refer to him as **Daddy Paul** in your response."
-            )
-        except ValueError:
-            logger.warning("Invalid PAUL_DISCORD_ID format: %s", PAUL_DISCORD_ID)
-
-    return "\n".join(rules) if rules else "No special user rules configured."
-
-
 class AIChat(commands.Cog):
     """
     A cog that allows users to interact with an AI that generates responses in the style of Barack Obama.
@@ -84,13 +67,11 @@ class AIChat(commands.Cog):
         self.client = ollama.Client(host=OLLAMA_API_URL)
         self.api_available = False
         self.system_prompt = load_system_prompt()
-        self.special_user_rules = generate_special_user_rules()
 
         logger.info(
-            "AIChat initialized | Ollama URL: %s | Model: %s | Special rules configured: %s",
+            "AIChat initialized | Ollama URL: %s | Model: %s",
             OLLAMA_API_URL,
             OLLAMA_MODEL,
-            "yes" if PAUL_DISCORD_ID else "no",
         )
 
     @commands.Cog.listener()
@@ -318,10 +299,7 @@ class AIChat(commands.Cog):
         start_time = time.time()
 
         try:
-            # Build system prompt with special user rules and user name
-            system_prompt = self.system_prompt.replace(
-                "{SPECIAL_USER_RULES}", self.special_user_rules
-            ).replace("{USER_NAME}", user_name)
+            system_prompt = self.system_prompt.replace("{USER_NAME}", user_name)
 
             # Send history as role-tagged messages so the model replies in a
             # conversation instead of continuing a "name: text" transcript

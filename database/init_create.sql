@@ -34,3 +34,24 @@ CREATE TABLE IF NOT EXISTS guild_commands (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (guild_id, command_name)
 );
+
+-- Deadlock channels table: The channel each server's Deadlock post-game stats go to
+CREATE TABLE IF NOT EXISTS deadlock_channels (
+    guild_id BIGINT PRIMARY KEY,
+    channel_id BIGINT NOT NULL,
+    updated_by BIGINT,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Deadlock players table: Discord users linked to a Steam account in a server
+-- enabled is the opt-in for post-game posts. Only games that started after
+-- enabled_at and have a higher match ID than last_match_id get posted
+CREATE TABLE IF NOT EXISTS deadlock_players (
+    guild_id BIGINT NOT NULL,
+    discord_id BIGINT NOT NULL,
+    account_id BIGINT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    enabled_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_match_id BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, discord_id)
+);

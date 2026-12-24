@@ -47,7 +47,7 @@ async def command_enabled_in_guild(ctx: commands.Context) -> bool:
 
 
 class ObamaBot(commands.Bot):
-    def __init__(self, prefix: str) -> None:
+    def __init__(self, prefix: str, dev_guild_id: int | None = None) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
         super().__init__(
@@ -57,12 +57,30 @@ class ObamaBot(commands.Bot):
             tree_cls=ObamaBotTree,
         )
         self.add_check(command_enabled_in_guild)
+        self.dev_guild_id = dev_guild_id
 
     async def setup_hook(self) -> None:
         """
         Runs once before the bot connects to Discord
         """
         await self.load_all_cogs()
+        if self.dev_guild_id:
+            await self.sync_dev_guild()
+
+    async def sync_dev_guild(self) -> None:
+        """
+        Sync every slash command to the dev server on startup. Guild syncs show up
+        right away, so a test bot always has the current commands. Production
+        leaves DEV_GUILD_ID unset and uses `!sync global` after a deploy.
+        """
+        guild = discord.Object(id=self.dev_guild_id)
+        self.tree.copy_global_to(guild=guild)
+        try:
+            synced = await self.tree.sync(guild=guild)
+        except discord.HTTPException:
+            logger.exception("Could not sync commands to dev server %s", guild.id)
+            return
+        logger.info("Synced %d commands to dev server %s", len(synced), guild.id)
 
     async def load_all_cogs(self) -> None:
         for cog_file in COGS_DIR.rglob("*.py"):

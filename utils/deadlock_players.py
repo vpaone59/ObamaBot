@@ -10,6 +10,11 @@ from typing import NamedTuple
 from .db_helper import get_database_connection, return_database_connection
 
 
+class DeadlockChannel(NamedTuple):
+    channel_id: int
+    role_id: int
+
+
 class DeadlockPlayer(NamedTuple):
     guild_id: int
     discord_id: int
@@ -28,37 +33,38 @@ class TrackedPlayer(NamedTuple):
     channel_id: int
 
 
-def set_channel(guild_id: int, channel_id: int, updated_by: int) -> None:
+def set_channel(guild_id: int, channel_id: int, role_id: int, updated_by: int) -> None:
     conn = get_database_connection()
     try:
         with conn, conn.cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO deadlock_channels (guild_id, channel_id, updated_by)
-                VALUES (%s, %s, %s)
+                INSERT INTO deadlock_channels (guild_id, channel_id, role_id, updated_by)
+                VALUES (%s, %s, %s, %s)
                 ON CONFLICT (guild_id) DO UPDATE
                 SET channel_id = EXCLUDED.channel_id,
+                    role_id = EXCLUDED.role_id,
                     updated_by = EXCLUDED.updated_by,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (guild_id, channel_id, updated_by),
+                (guild_id, channel_id, role_id, updated_by),
             )
     finally:
         return_database_connection(conn)
 
 
-def get_channel_id(guild_id: int) -> int | None:
+def get_channel(guild_id: int) -> DeadlockChannel | None:
     conn = get_database_connection()
     try:
         with conn, conn.cursor() as cursor:
             cursor.execute(
-                "SELECT channel_id FROM deadlock_channels WHERE guild_id = %s",
+                "SELECT channel_id, role_id FROM deadlock_channels WHERE guild_id = %s",
                 (guild_id,),
             )
             row = cursor.fetchone()
     finally:
         return_database_connection(conn)
-    return row[0] if row else None
+    return DeadlockChannel(*row) if row else None
 
 
 def get_player(guild_id: int, discord_id: int) -> DeadlockPlayer | None:

@@ -28,7 +28,7 @@ from utils.deadlock_players import (
     TrackedPlayer,
     disable_tracking,
     enable_tracking,
-    get_channel_id,
+    get_channel,
     get_player,
     get_tracked_players,
     set_channel,
@@ -38,6 +38,8 @@ from utils.logging_config import create_new_logger
 
 logger = create_new_logger(__name__)
 
+CHANNEL_NAME = "deadlock"
+ROLE_NAME = "Deadlock"
 CHECK_MINUTES = 5
 # Most games posted per player in one check, so a backlog after downtime doesn't flood the channel
 MAX_NEW_GAMES_PER_CHECK = 3
@@ -91,6 +93,10 @@ class Deadlock(
         # discord.py's command tree logs the traceback, this only answers the user
         if isinstance(error, app_commands.MissingPermissions):
             message = "Only server admins can do that."
+        elif isinstance(error, app_commands.BotMissingPermissions):
+            message = (
+                "I need the Manage Channels and Manage Roles permissions for that."
+            )
         else:
             message = "Something went wrong. Try again in a bit."
 
@@ -184,18 +190,56 @@ class Deadlock(
         return None
 
     @app_commands.command(
-        name="channel", description="Post Deadlock games in this channel"
+        name="setup",
+        description="Create the Deadlock channel and the role that can see it",
     )
     @app_commands.checks.has_permissions(administrator=True)
-    async def channel(self, interaction: discord.Interaction) -> None:
+    @app_commands.checks.bot_has_permissions(manage_channels=True, manage_roles=True)
+    async def setup_channel(self, interaction: discord.Interaction) -> None:
+        """
+        Create (or repair) a channel only the Deadlock role can see, so the rest of
+        the server never sees the posts. Admins hand out the role by hand.
+        Running it again reuses the saved channel and role if they still exist.
+        """
+        guild = interaction.guild
+        await interaction.response.defer(ephemeral=True)
+        saved = await asyncio.to_thread(get_channel, guild.id)
+        reason = f"/deadlock setup by {interaction.user}"
+
+        role = guild.get_role(saved.role_id) if saved else None
+        if role is None:
+            role = await guild.create_role(name=ROLE_NAME, reason=reason)
+
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            role: discord.PermissionOverwrite(view_channel=True),
+            guild.me: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, embed_links=True
+            ),
+        }
+        channel = guild.get_channel(saved.channel_id) if saved else None
+        if channel is None:
+            channel = await guild.create_text_channel(
+                CHANNEL_NAME,
+                overwrites=overwrites,
+                category=getattr(interaction.channel, "category", None),
+                topic="Deadlock games for players who opt in with /deadlock track",
+                reason=reason,
+            )
+        else:
+            # Only touch these three, so any overwrites an admin added stay
+            for target, overwrite in overwrites.items():
+                await channel.set_permissions(
+                    target, overwrite=overwrite, reason=reason
+                )
+
         await asyncio.to_thread(
-            set_channel,
-            interaction.guild_id,
-            interaction.channel_id,
-            interaction.user.id,
+            set_channel, guild.id, channel.id, role.id, interaction.user.id
         )
-        await interaction.response.send_message(
-            "Deadlock games will be posted in this channel. Opt in here with `/deadlock track`."
+        await interaction.followup.send(
+            f"Deadlock games go in {channel.mention}, which only {role.mention} can see. "
+            "Give the role to anyone who wants in, then they opt in there with `/deadlock track`.",
+            ephemeral=True,
         )
 
     @app_commands.command(
@@ -209,16 +253,18 @@ class Deadlock(
     ) -> None:
         guild_id, user = interaction.guild_id, interaction.user
 
-        channel_id = await asyncio.to_thread(get_channel_id, guild_id)
-        if channel_id is None:
+        saved = await asyncio.to_thread(get_channel, guild_id)
+        if saved is None:
             await interaction.response.send_message(
-                "An admin needs to pick a Deadlock channel first with `/deadlock channel`.",
+                "An admin needs to set up the Deadlock channel first with `/deadlock setup`.",
                 ephemeral=True,
             )
             return
-        if interaction.channel_id != channel_id:
+        if interaction.channel_id != saved.channel_id:
             await interaction.response.send_message(
-                f"Use this in <#{channel_id}>.", ephemeral=True
+                f"Use this in <#{saved.channel_id}>. Ask an admin for the "
+                f"<@&{saved.role_id}> role if you can't see it.",
+                ephemeral=True,
             )
             return
 

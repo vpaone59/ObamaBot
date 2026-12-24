@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS guild_commands (
 CREATE TABLE IF NOT EXISTS deadlock_channels (
     guild_id BIGINT PRIMARY KEY,
     channel_id BIGINT NOT NULL,
+    role_id BIGINT NOT NULL,
     updated_by BIGINT,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

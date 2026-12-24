@@ -1,5 +1,5 @@
 """
-Entry point: starts the Discord bot and its API server together.
+Entry point: initializes the database and starts the Discord bot.
 """
 
 import asyncio
@@ -8,7 +8,6 @@ import sys
 
 import psycopg2
 
-from api import create_api_server
 from bot import ObamaBot
 from utils.command_settings import load_command_statuses
 from utils.db_helper import (
@@ -22,8 +21,6 @@ logger = create_new_logger(__name__)
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 PREFIX = os.getenv("PREFIX")
-API_HOST = "0.0.0.0"
-API_PORT = 5000
 
 
 async def main() -> None:
@@ -44,13 +41,9 @@ async def main() -> None:
     logger.info("Database initialization complete")
 
     bot = ObamaBot(PREFIX)
-    api_server = create_api_server(bot, API_HOST, API_PORT)
-
-    # If either one crashes, the TaskGroup cancels the other and the process exits
     try:
-        async with bot, asyncio.TaskGroup() as tasks:
-            tasks.create_task(bot.start(DISCORD_TOKEN))
-            tasks.create_task(api_server.serve())
+        async with bot:
+            await bot.start(DISCORD_TOKEN)
     finally:
         close_all_connections()
 

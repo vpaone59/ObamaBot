@@ -293,9 +293,8 @@ Before committing:
 
 ## File Organization Reference
 
-- `main.py`: Entry point. Checks required env vars, initializes the database, and runs the bot and API server together
+- `main.py`: Entry point. Checks required env vars, initializes the database, and starts the bot
 - `bot.py`: The `ObamaBot` bot class: intents, per server command checks, cog loading, global events
-- `api.py`: FastAPI app factory (`create_app(bot)`) with read-only stats routes. The bot is passed in and read through a dependency, so the API can be removed by deleting this file and its line in `main.py`
 - `cogs/admin.py`: `!cog` and `!sync` bot management commands
 - `utils/logging_config.py`: JSON logging setup with EST timezone
 - `utils/db_helper.py`: PostgreSQL connection pool and initialization helpers

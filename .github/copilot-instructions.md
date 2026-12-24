@@ -199,6 +199,7 @@ Optional vars (check cog docstrings and `.env-example` for specifics):
 - `GENIUS_API_KEY`: For lyrics features
 - `REDDIT_*`: For Reddit integration
 - `GIPHY_KEY`, `KLIPY_KEY`: For GIF searches
+- `DEV_GUILD_ID`: Test server ID. Slash commands sync there on every startup. Leave unset in production
 - `HOST_LOG_PATH`: Docker volume mapping for logs
 - `COMPOSE_PROFILES`: Set to `local-db` to run PostgreSQL in Docker with the bot
 

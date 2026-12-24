@@ -21,6 +21,7 @@ logger = create_new_logger(__name__)
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 PREFIX = os.getenv("PREFIX")
+DEV_GUILD_ID = os.getenv("DEV_GUILD_ID")
 
 
 async def main() -> None:
@@ -29,6 +30,9 @@ async def main() -> None:
         sys.exit(1)
     if not PREFIX:
         logger.error("PREFIX environment variable not set")
+        sys.exit(1)
+    if DEV_GUILD_ID and not DEV_GUILD_ID.isdigit():
+        logger.error("DEV_GUILD_ID must be a server ID")
         sys.exit(1)
 
     try:
@@ -40,7 +44,7 @@ async def main() -> None:
         return
     logger.info("Database initialization complete")
 
-    bot = ObamaBot(PREFIX)
+    bot = ObamaBot(PREFIX, dev_guild_id=int(DEV_GUILD_ID) if DEV_GUILD_ID else None)
     try:
         async with bot:
             await bot.start(DISCORD_TOKEN)

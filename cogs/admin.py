@@ -100,9 +100,11 @@ class Admin(commands.Cog):
         """
         Syncs slash commands with Discord.
 
-        Without arguments, syncs current guild commands
-        `!sync global` - sync global commands (can take up to 1 hour to appear)
-        `!sync clear` - clear all commands from the current guild
+        Without arguments, copies every command to the current guild and syncs it.
+        Shows up right away, good for testing
+        `!sync global` - sync global commands to every server
+        `!sync clear` - clear the current guild's copy. Run this after `!sync global`
+        in a server you synced directly, or the commands show up twice
         `!sync clear global` - clear all global commands (dangerous!)
         """
         if spec not in SYNC_SPECS:
@@ -114,6 +116,7 @@ class Admin(commands.Cog):
         tree = self.bot.tree
 
         if spec is None:
+            tree.copy_global_to(guild=ctx.guild)
             synced = await tree.sync(guild=ctx.guild)
             logger.info(
                 "Synced %d commands to guild %s (%d)",
@@ -124,11 +127,10 @@ class Admin(commands.Cog):
             await ctx.send(f"Synced {len(synced)} commands to the current guild.")
 
         elif spec == "global":
-            tree.copy_global_to(guild=ctx.guild)
             await tree.sync(guild=None)
             logger.info("Synced commands globally (requested by %s)", ctx.author)
             await ctx.send(
-                "Synced commands globally. This can take up to 1 hour to take effect."
+                "Synced commands globally. Reload Discord (Ctrl+R) if they don't show up."
             )
 
         elif spec == "clear":

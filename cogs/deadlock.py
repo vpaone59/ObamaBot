@@ -1,0 +1,479 @@
+"""
+Deadlock Cog for ObamaBot by Vincent Paone https://github.com/vpaone59
+
+Post Deadlock games to a server channel for players who opt in, and look up stats.
+Uses the Deadlock API https://api.deadlock-api.com
+"""
+
+import asyncio
+from collections import defaultdict
+from datetime import UTC, datetime
+from typing import Any
+
+import discord
+import httpx
+import psycopg2
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from utils.deadlock_api import (
+    DeadlockAPI,
+    parse_account_id,
+    player_won,
+    rank_name,
+    result_label,
+    summarize_hero_stats,
+)
+from utils.deadlock_players import (
+    TrackedPlayer,
+    disable_tracking,
+    enable_tracking,
+    get_channel,
+    get_player,
+    get_tracked_players,
+    set_channel,
+    set_last_match,
+)
+from utils.logging_config import create_new_logger
+
+logger = create_new_logger(__name__)
+
+CHANNEL_NAME = "deadlock"
+ROLE_NAME = "Deadlock"
+CHECK_MINUTES = 5
+# Most games posted per player in one check, so a backlog after downtime doesn't flood the channel
+MAX_NEW_GAMES_PER_CHECK = 3
+API_DOWN_MESSAGE = "Couldn't reach the Deadlock API right now. Try again in a bit."
+FRIEND_CODE_HINT = (
+    "Use your Steam friend code (on Steam's Add a Friend page) or a "
+    "`steamcommunity.com/profiles/...` link. Custom `/id/` links aren't supported."
+)
+
+
+def format_duration(seconds: int) -> str:
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+def format_souls(net_worth: int) -> str:
+    return f"{net_worth / 1000:.1f}k" if net_worth >= 1000 else str(net_worth)
+
+
+@app_commands.guild_only()
+class Deadlock(
+    commands.GroupCog, group_name="deadlock", group_description="Deadlock stats"
+):
+    """
+    Deadlock post-game stats and lookups
+    """
+
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+        self.api = DeadlockAPI()
+        self.heroes: dict[int, dict[str, str | None]] = {}
+        self.rank_tiers: dict[int, str] = {}
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """
+        Runs when the cog is loaded
+        """
+        logger.info("%s ready", self.__cog_name__)
+
+    async def cog_load(self) -> None:
+        self.post_new_games.start()
+
+    async def cog_unload(self) -> None:
+        self.post_new_games.cancel()
+        await self.api.close()
+
+    async def cog_app_command_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        # discord.py's command tree logs the traceback, this only answers the user
+        if isinstance(error, app_commands.MissingPermissions):
+            message = "Only server admins can do that."
+        elif isinstance(error, app_commands.BotMissingPermissions):
+            message = (
+                "I need the Manage Channels and Manage Roles permissions for that."
+            )
+        else:
+            message = "Something went wrong. Try again in a bit."
+
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+
+    async def load_assets(self) -> None:
+        """
+        Load hero and rank names once. Lookups fall back to IDs until this succeeds.
+        """
+        if self.heroes and self.rank_tiers:
+            return
+        try:
+            self.heroes, self.rank_tiers = await asyncio.gather(
+                self.api.heroes(), self.api.rank_tiers()
+            )
+        except httpx.HTTPError:
+            logger.warning("Could not load Deadlock hero and rank names")
+
+    def hero_name(self, hero_id: int) -> str:
+        return (self.heroes.get(hero_id) or {}).get("name") or f"Hero {hero_id}"
+
+    def match_embed(self, entries: list[tuple[int, dict[str, Any]]]) -> discord.Embed:
+        """
+        One embed for a match, with a field for each (discord_id, match history entry).
+        """
+        match = entries[0][1]
+        results = {player_won(entry) for _, entry in entries}
+        if results == {True}:
+            color = discord.Color.green()
+        elif results == {False}:
+            color = discord.Color.red()
+        else:
+            color = discord.Color.greyple()
+
+        embed = discord.Embed(
+            title="Deadlock match",
+            color=color,
+            timestamp=datetime.fromtimestamp(match["start_time"], UTC),
+        )
+        for discord_id, entry in entries:
+            result = result_label(entry)
+            stat_line = " · ".join(
+                [
+                    f"K/D/A {entry['player_kills']}/{entry['player_deaths']}/{entry['player_assists']}",
+                    f"Souls {format_souls(entry['net_worth'])}",
+                    f"Last hits {entry['last_hits']}",
+                    f"Denies {entry['denies']}",
+                ]
+            )
+            lines = [f"<@{discord_id}>", stat_line]
+            if entry.get("ranked_display_badge"):
+                lines.append(
+                    f"Rank {rank_name(entry['ranked_display_badge'], self.rank_tiers)}"
+                )
+            embed.add_field(
+                name=f"{result} as {self.hero_name(entry['hero_id'])}",
+                value="\n".join(lines),
+                inline=False,
+            )
+
+        embed.set_footer(
+            text=f"Match {match['match_id']} · {format_duration(match['match_duration_s'])}"
+        )
+        icon = (self.heroes.get(match["hero_id"]) or {}).get("icon")
+        if len(entries) == 1 and icon:
+            embed.set_thumbnail(url=icon)
+        return embed
+
+    async def linked_account_or_reply(
+        self, interaction: discord.Interaction, member: discord.abc.User
+    ) -> int | None:
+        """
+        Return the member's linked Steam account, or tell the user they haven't linked one.
+        """
+        player = await asyncio.to_thread(get_player, interaction.guild_id, member.id)
+        if player:
+            return player.account_id
+
+        who = (
+            "You haven't"
+            if member == interaction.user
+            else f"{member.display_name} hasn't"
+        )
+        await interaction.response.send_message(
+            f"{who} linked a Deadlock account. Use `/deadlock track` in the Deadlock channel.",
+            ephemeral=True,
+        )
+        return None
+
+    @app_commands.command(
+        name="setup",
+        description="Create the Deadlock channel and the role that can see it",
+    )
+    @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.checks.bot_has_permissions(manage_channels=True, manage_roles=True)
+    async def setup_channel(self, interaction: discord.Interaction) -> None:
+        """
+        Create (or repair) a channel only the Deadlock role can see, so the rest of
+        the server never sees the posts. Admins hand out the role by hand.
+        Running it again reuses the saved channel and role if they still exist.
+        """
+        guild = interaction.guild
+        await interaction.response.defer(ephemeral=True)
+        saved = await asyncio.to_thread(get_channel, guild.id)
+        reason = f"/deadlock setup by {interaction.user}"
+
+        role = guild.get_role(saved.role_id) if saved else None
+        if role is None:
+            role = await guild.create_role(name=ROLE_NAME, reason=reason)
+
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            role: discord.PermissionOverwrite(view_channel=True),
+            guild.me: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, embed_links=True
+            ),
+        }
+        channel = guild.get_channel(saved.channel_id) if saved else None
+        if channel is None:
+            channel = await guild.create_text_channel(
+                CHANNEL_NAME,
+                overwrites=overwrites,
+                category=getattr(interaction.channel, "category", None),
+                topic="Deadlock games for players who opt in with /deadlock track",
+                reason=reason,
+            )
+        else:
+            # Only touch these three, so any overwrites an admin added stay
+            for target, overwrite in overwrites.items():
+                await channel.set_permissions(
+                    target, overwrite=overwrite, reason=reason
+                )
+
+        await asyncio.to_thread(
+            set_channel, guild.id, channel.id, role.id, interaction.user.id
+        )
+        await interaction.followup.send(
+            f"Deadlock games go in {channel.mention}, which only {role.mention} can see. "
+            "Give the role to anyone who wants in, then they opt in there with `/deadlock track`.",
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="track", description="Turn posting your Deadlock games on or off"
+    )
+    @app_commands.describe(
+        account="Your Steam friend code or steamcommunity.com/profiles link. Needed the first time"
+    )
+    async def track(
+        self, interaction: discord.Interaction, account: str | None = None
+    ) -> None:
+        guild_id, user = interaction.guild_id, interaction.user
+
+        saved = await asyncio.to_thread(get_channel, guild_id)
+        if saved is None:
+            await interaction.response.send_message(
+                "An admin needs to set up the Deadlock channel first with `/deadlock setup`.",
+                ephemeral=True,
+            )
+            return
+        if interaction.channel_id != saved.channel_id:
+            await interaction.response.send_message(
+                f"Use this in <#{saved.channel_id}>. Ask an admin for the "
+                f"<@&{saved.role_id}> role if you can't see it.",
+                ephemeral=True,
+            )
+            return
+
+        player = await asyncio.to_thread(get_player, guild_id, user.id)
+
+        if account is None:
+            if player is None:
+                await interaction.response.send_message(
+                    f"Add your account the first time: `/deadlock track account:<friend code>`. {FRIEND_CODE_HINT}",
+                    ephemeral=True,
+                )
+            elif player.enabled:
+                await asyncio.to_thread(disable_tracking, guild_id, user.id)
+                await interaction.response.send_message(
+                    f"{user.mention} stopped posting their Deadlock games."
+                )
+            else:
+                await asyncio.to_thread(
+                    enable_tracking, guild_id, user.id, player.account_id
+                )
+                await interaction.response.send_message(
+                    f"{user.mention}'s Deadlock games will be posted here again."
+                )
+            return
+
+        account_id = parse_account_id(account)
+        if account_id is None:
+            await interaction.response.send_message(
+                f"That isn't a Steam account I can use. {FRIEND_CODE_HINT}",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+        await asyncio.to_thread(enable_tracking, guild_id, user.id, account_id)
+        message = f"{user.mention}'s Deadlock games will be posted here."
+        try:
+            if not await self.api.match_history(account_id):
+                message += " No games were found for that account yet, so double check the friend code."
+        except httpx.HTTPError:
+            logger.warning("Could not check match history for account %s", account_id)
+        await interaction.followup.send(message)
+
+    @app_commands.command(name="stats", description="Lifetime Deadlock stats")
+    @app_commands.describe(member="Whose stats to show. Defaults to you")
+    async def stats(
+        self, interaction: discord.Interaction, member: discord.Member | None = None
+    ) -> None:
+        member = member or interaction.user
+        account_id = await self.linked_account_or_reply(interaction, member)
+        if account_id is None:
+            return
+
+        await interaction.response.defer()
+        await self.load_assets()
+        try:
+            rows = await self.api.hero_stats(account_id)
+        except httpx.HTTPError:
+            await interaction.followup.send(API_DOWN_MESSAGE)
+            return
+        try:
+            badge = await self.api.rank_badge(account_id)
+        except httpx.HTTPError:
+            badge = None
+
+        stats = summarize_hero_stats(rows)
+        if not stats.matches:
+            await interaction.followup.send(
+                f"No Deadlock games found for {member.display_name} yet."
+            )
+            return
+
+        embed = discord.Embed(
+            title=f"{member.display_name}'s Deadlock stats",
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(
+            name="Rank",
+            value=rank_name(badge, self.rank_tiers) if badge is not None else "Unknown",
+        )
+        embed.add_field(name="Matches", value=f"{stats.matches:,}")
+        embed.add_field(name="Win rate", value=f"{stats.wins / stats.matches:.0%}")
+        embed.add_field(
+            name="Average K/D/A",
+            value=f"{stats.kills / stats.matches:.1f} / {stats.deaths / stats.matches:.1f} / {stats.assists / stats.matches:.1f}",
+        )
+        embed.add_field(
+            name="Time played", value=f"{stats.seconds_played // 3600:,} hours"
+        )
+        embed.add_field(
+            name="Top heroes",
+            value="\n".join(
+                f"{self.hero_name(hero_id)}: {matches} games, {wins / matches:.0%} wins"
+                for hero_id, matches, wins in stats.top_heroes
+            ),
+            inline=False,
+        )
+        embed.set_footer(text="Ranked and unranked games")
+        await interaction.followup.send(embed=embed)
+
+    @app_commands.command(
+        name="last", description="Stats from the most recent Deadlock game"
+    )
+    @app_commands.describe(member="Whose game to show. Defaults to you")
+    async def last(
+        self, interaction: discord.Interaction, member: discord.Member | None = None
+    ) -> None:
+        member = member or interaction.user
+        account_id = await self.linked_account_or_reply(interaction, member)
+        if account_id is None:
+            return
+
+        await interaction.response.defer()
+        await self.load_assets()
+        try:
+            history = await self.api.match_history(account_id)
+        except httpx.HTTPError:
+            await interaction.followup.send(API_DOWN_MESSAGE)
+            return
+
+        if not history:
+            await interaction.followup.send(
+                f"No Deadlock games found for {member.display_name} yet."
+            )
+            return
+        await interaction.followup.send(
+            embed=self.match_embed([(member.id, history[0])])
+        )
+
+    @tasks.loop(minutes=CHECK_MINUTES)
+    async def post_new_games(self) -> None:
+        """
+        Post tracked players' new games to their server's Deadlock channel.
+        Friends in the same match get one post.
+        """
+        try:
+            players = await asyncio.to_thread(get_tracked_players)
+        except psycopg2.Error:
+            logger.exception("Could not load tracked Deadlock players")
+            return
+        if not players:
+            return
+
+        await self.load_assets()
+
+        by_account: dict[int, list[TrackedPlayer]] = defaultdict(list)
+        for player in players:
+            by_account[player.account_id].append(player)
+
+        # (channel_id, match_id) -> [(discord_id, match history entry)]
+        posts: dict[tuple[int, int], list[tuple[int, dict[str, Any]]]] = defaultdict(
+            list
+        )
+        last_matches: list[tuple[TrackedPlayer, int]] = []
+
+        for account_id, account_players in by_account.items():
+            try:
+                history = await self.api.match_history(account_id)
+            except httpx.HTTPError:
+                logger.warning(
+                    "Could not load Deadlock match history for account %s", account_id
+                )
+                continue
+
+            for player in account_players:
+                new_games = [
+                    match
+                    for match in history
+                    if match["match_id"] > player.last_match_id
+                    and match["start_time"] >= player.enabled_at.timestamp()
+                ]
+                if not new_games:
+                    continue
+                last_matches.append((player, new_games[0]["match_id"]))
+                for match in new_games[:MAX_NEW_GAMES_PER_CHECK]:
+                    posts[(player.channel_id, match["match_id"])].append(
+                        (player.discord_id, match)
+                    )
+
+        oldest_first = sorted(
+            posts.items(), key=lambda post: post[1][0][1]["start_time"]
+        )
+        for (channel_id, match_id), entries in oldest_first:
+            channel = self.bot.get_channel(channel_id)
+            if channel is None:
+                logger.warning("Deadlock channel %s not found", channel_id)
+                continue
+            try:
+                await channel.send(embed=self.match_embed(entries))
+            except discord.DiscordException:
+                logger.exception(
+                    "Could not post Deadlock match %s to channel %s",
+                    match_id,
+                    channel_id,
+                )
+
+        for player, match_id in last_matches:
+            await asyncio.to_thread(
+                set_last_match, player.guild_id, player.discord_id, match_id
+            )
+        logger.info("Posted %d Deadlock matches", len(posts))
+
+    @post_new_games.before_loop
+    async def before_post_new_games(self) -> None:
+        await self.bot.wait_until_ready()
+
+
+async def setup(bot: commands.Bot):
+    """
+    Add the cog to the bot
+    """
+    await bot.add_cog(Deadlock(bot))

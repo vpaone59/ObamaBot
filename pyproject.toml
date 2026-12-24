@@ -7,6 +7,7 @@ dependencies = [
     "asyncpraw==7.8.1",
     "discord-py==2.6.4",
     "google-api-python-client==2.187.0",
+    "httpx==0.28.1",
     "lyricsgenius==3.7.5",
     "ollama==0.6.1",
     "psycopg2-binary==2.9.13",

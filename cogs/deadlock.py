@@ -40,7 +40,8 @@ logger = create_new_logger(__name__)
 
 CHANNEL_NAME = "deadlock"
 ROLE_NAME = "Deadlock"
-CHECK_MINUTES = 5
+# Without an API key, live Steam match history allows 10 requests an hour per IP
+CHECK_MINUTES = 10
 # Most games posted per player in one check, so a backlog after downtime doesn't flood the channel
 MAX_NEW_GAMES_PER_CHECK = 3
 API_DOWN_MESSAGE = "Couldn't reach the Deadlock API right now. Try again in a bit."

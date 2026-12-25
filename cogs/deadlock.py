@@ -26,6 +26,7 @@ from utils.deadlock_api import (
 )
 from utils.deadlock_players import (
     TrackedPlayer,
+    disable_guild_tracking,
     disable_tracking,
     enable_tracking,
     get_channel,
@@ -76,8 +77,6 @@ class Deadlock(
         self.heroes: dict[int, dict[str, str | None]] = {}
         self.rank_tiers: dict[int, str] = {}
         self.assets_loaded_at: datetime | None = None
-        # Deadlock channels that are gone, so the warning is logged once instead of every check
-        self.missing_channels: set[int] = set()
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -85,6 +84,29 @@ class Deadlock(
         Runs when the cog is loaded
         """
         logger.info("%s ready", self.__cog_name__)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        """
+        Turn off tracking for the server when its Deadlock channel is deleted.
+        """
+        try:
+            saved = await asyncio.to_thread(get_channel, channel.guild.id)
+            if saved is None or saved.channel_id != channel.id:
+                return
+            await self.turn_off_guild(channel.guild.id)
+        except psycopg2.Error:
+            logger.exception(
+                "Could not turn off Deadlock tracking for server %s", channel.guild.id
+            )
+
+    async def turn_off_guild(self, guild_id: int) -> None:
+        count = await asyncio.to_thread(disable_guild_tracking, guild_id)
+        logger.info(
+            "Deadlock channel in server %s is gone, turned off tracking for %d players",
+            guild_id,
+            count,
+        )
 
     async def cog_load(self) -> None:
         self.post_new_games.start()
@@ -195,7 +217,7 @@ class Deadlock(
             else f"{member.display_name} hasn't"
         )
         await interaction.response.send_message(
-            f"{who} linked a Deadlock account. Use `/deadlock track` in the Deadlock channel.",
+            f"{who} linked a Deadlock account. Link one with `/deadlock track`.",
             ephemeral=True,
         )
         return None
@@ -249,7 +271,7 @@ class Deadlock(
         )
         await interaction.followup.send(
             f"Deadlock games go in {channel.mention}, which only {role.mention} can see. "
-            "Give the role to anyone who wants in, then they opt in there with `/deadlock track`.",
+            "Give the role to anyone who wants in, then they opt in with `/deadlock track` from any channel.",
             ephemeral=True,
         )
 
@@ -277,13 +299,7 @@ class Deadlock(
                 ephemeral=True,
             )
             return
-        if interaction.channel_id != saved.channel_id:
-            await interaction.response.send_message(
-                f"Use this in <#{saved.channel_id}>. Ask an admin for the "
-                f"<@&{saved.role_id}> role if you can't see it.",
-                ephemeral=True,
-            )
-            return
+        where = f"<#{saved.channel_id}>"
 
         player = await asyncio.to_thread(get_player, guild_id, user.id)
 
@@ -296,14 +312,16 @@ class Deadlock(
             elif player.enabled:
                 await asyncio.to_thread(disable_tracking, guild_id, user.id)
                 await interaction.response.send_message(
-                    f"{user.mention} stopped posting their Deadlock games."
+                    f"Your Deadlock games won't be posted in {where} anymore.",
+                    ephemeral=True,
                 )
             else:
                 await asyncio.to_thread(
                     enable_tracking, guild_id, user.id, player.account_id
                 )
                 await interaction.response.send_message(
-                    f"{user.mention}'s Deadlock games will be posted here again."
+                    f"Your Deadlock games will be posted in {where} again.",
+                    ephemeral=True,
                 )
             return
 
@@ -315,15 +333,15 @@ class Deadlock(
             )
             return
 
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         await asyncio.to_thread(enable_tracking, guild_id, user.id, account_id)
-        message = f"{user.mention}'s Deadlock games will be posted here."
+        message = f"Your Deadlock games will be posted in {where}."
         try:
             if not await self.api.match_history(account_id):
                 message += " No games were found for that account yet, so double check the friend code."
         except httpx.HTTPError:
             logger.warning("Could not check match history for account %s", account_id)
-        await interaction.followup.send(message)
+        await interaction.followup.send(message, ephemeral=True)
 
     @app_commands.command(name="stats", description="Lifetime Deadlock stats")
     @app_commands.describe(member="Whose stats to show. Defaults to you")
@@ -422,7 +440,7 @@ class Deadlock(
         except psycopg2.Error:
             logger.exception("Could not load tracked Deadlock players")
             return
-        players = [player for player in players if self.channel_exists(player)]
+        players = await self.drop_missing_channels(players)
         if not players:
             return
 
@@ -489,22 +507,33 @@ class Deadlock(
                 set_last_match, player.guild_id, player.discord_id, match_id
             )
 
-    def channel_exists(self, player: TrackedPlayer) -> bool:
+    async def drop_missing_channels(
+        self, players: list[TrackedPlayer]
+    ) -> list[TrackedPlayer]:
         """
-        Skip players whose Deadlock channel was deleted or whose server the bot left,
-        so their games wait until an admin runs /deadlock setup again.
+        Catch Deadlock channels deleted while the bot was offline and turn off
+        tracking for those servers. Servers that are unavailable or that the bot
+        left are skipped without changing anything.
         """
-        if self.bot.get_channel(player.channel_id) is not None:
-            self.missing_channels.discard(player.channel_id)
-            return True
-        if player.channel_id not in self.missing_channels:
-            self.missing_channels.add(player.channel_id)
-            logger.warning(
-                "Deadlock channel %s in server %s is gone, skipping its players until /deadlock setup is run",
-                player.channel_id,
-                player.guild_id,
-            )
-        return False
+        usable: list[TrackedPlayer] = []
+        gone: set[int] = set()
+        for player in players:
+            guild = self.bot.get_guild(player.guild_id)
+            if guild is None or guild.unavailable:
+                continue
+            if guild.get_channel(player.channel_id) is None:
+                gone.add(player.guild_id)
+                continue
+            usable.append(player)
+
+        for guild_id in gone:
+            try:
+                await self.turn_off_guild(guild_id)
+            except psycopg2.Error:
+                logger.exception(
+                    "Could not turn off Deadlock tracking for server %s", guild_id
+                )
+        return usable
 
     @post_new_games.before_loop
     async def before_post_new_games(self) -> None:

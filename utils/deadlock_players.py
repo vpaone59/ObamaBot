@@ -122,6 +122,24 @@ def disable_tracking(guild_id: int, discord_id: int) -> None:
         return_database_connection(conn)
 
 
+def disable_guild_tracking(guild_id: int) -> int:
+    """
+    Turn off post-game posts for everyone in a server, for when its Deadlock channel
+    is deleted. Accounts stay linked. Returns how many players were turned off.
+    """
+    conn = get_database_connection()
+    try:
+        with conn, conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE deadlock_players SET enabled = FALSE WHERE guild_id = %s AND enabled",
+                (guild_id,),
+            )
+            count = cursor.rowcount
+    finally:
+        return_database_connection(conn)
+    return count
+
+
 def get_tracked_players() -> list[TrackedPlayer]:
     """
     Every opted in player in a server that has a Deadlock channel.

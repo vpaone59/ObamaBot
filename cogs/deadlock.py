@@ -7,7 +7,7 @@ Uses the Deadlock API https://api.deadlock-api.com
 
 import asyncio
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import discord
@@ -44,6 +44,8 @@ ROLE_NAME = "Deadlock"
 CHECK_MINUTES = 10
 # Most games posted per player in one check, so a backlog after downtime doesn't flood the channel
 MAX_NEW_GAMES_PER_CHECK = 3
+# Hero and rank names are reloaded this often so new heroes show up without a restart
+ASSET_REFRESH = timedelta(days=1)
 API_DOWN_MESSAGE = "Couldn't reach the Deadlock API right now. Try again in a bit."
 FRIEND_CODE_HINT = (
     "Use your Steam friend code (on Steam's Add a Friend page) or a "
@@ -73,6 +75,9 @@ class Deadlock(
         self.api = DeadlockAPI()
         self.heroes: dict[int, dict[str, str | None]] = {}
         self.rank_tiers: dict[int, str] = {}
+        self.assets_loaded_at: datetime | None = None
+        # Deadlock channels that are gone, so the warning is logged once instead of every check
+        self.missing_channels: set[int] = set()
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -108,9 +113,12 @@ class Deadlock(
 
     async def load_assets(self) -> None:
         """
-        Load hero and rank names once. Lookups fall back to IDs until this succeeds.
+        Load hero and rank names, and reload them once they're a day old.
+        If a reload fails the old names are kept. Lookups fall back to IDs until
+        the first load succeeds.
         """
-        if self.heroes and self.rank_tiers:
+        now = datetime.now(UTC)
+        if self.assets_loaded_at and now - self.assets_loaded_at < ASSET_REFRESH:
             return
         try:
             self.heroes, self.rank_tiers = await asyncio.gather(
@@ -118,6 +126,8 @@ class Deadlock(
             )
         except httpx.HTTPError:
             logger.warning("Could not load Deadlock hero and rank names")
+            return
+        self.assets_loaded_at = now
 
     def hero_name(self, hero_id: int) -> str:
         return (self.heroes.get(hero_id) or {}).get("name") or f"Hero {hero_id}"
@@ -258,6 +268,12 @@ class Deadlock(
         if saved is None:
             await interaction.response.send_message(
                 "An admin needs to set up the Deadlock channel first with `/deadlock setup`.",
+                ephemeral=True,
+            )
+            return
+        if interaction.guild.get_channel(saved.channel_id) is None:
+            await interaction.response.send_message(
+                "The Deadlock channel was deleted. An admin can make a new one with `/deadlock setup`.",
                 ephemeral=True,
             )
             return
@@ -406,6 +422,7 @@ class Deadlock(
         except psycopg2.Error:
             logger.exception("Could not load tracked Deadlock players")
             return
+        players = [player for player in players if self.channel_exists(player)]
         if not players:
             return
 
@@ -450,9 +467,6 @@ class Deadlock(
         )
         for (channel_id, match_id), entries in oldest_first:
             channel = self.bot.get_channel(channel_id)
-            if channel is None:
-                logger.warning("Deadlock channel %s not found", channel_id)
-                continue
             try:
                 await channel.send(embed=self.match_embed(entries))
             except discord.DiscordException:
@@ -461,12 +475,36 @@ class Deadlock(
                     match_id,
                     channel_id,
                 )
+                continue
+            match = entries[0][1]
+            ended = match["start_time"] + match["match_duration_s"]
+            logger.info(
+                "Posted Deadlock match %s, %d minutes after it ended",
+                match_id,
+                (datetime.now(UTC).timestamp() - ended) // 60,
+            )
 
         for player, match_id in last_matches:
             await asyncio.to_thread(
                 set_last_match, player.guild_id, player.discord_id, match_id
             )
-        logger.info("Posted %d Deadlock matches", len(posts))
+
+    def channel_exists(self, player: TrackedPlayer) -> bool:
+        """
+        Skip players whose Deadlock channel was deleted or whose server the bot left,
+        so their games wait until an admin runs /deadlock setup again.
+        """
+        if self.bot.get_channel(player.channel_id) is not None:
+            self.missing_channels.discard(player.channel_id)
+            return True
+        if player.channel_id not in self.missing_channels:
+            self.missing_channels.add(player.channel_id)
+            logger.warning(
+                "Deadlock channel %s in server %s is gone, skipping its players until /deadlock setup is run",
+                player.channel_id,
+                player.guild_id,
+            )
+        return False
 
     @post_new_games.before_loop
     async def before_post_new_games(self) -> None:

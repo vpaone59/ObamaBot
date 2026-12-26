@@ -58,7 +58,9 @@ def create_new_logger(logger_name=__name__, log_file="./logs/bot.log"):
     logger.addHandler(file_handler)
 
     # Create a handler for logging to stdout
+    # The console shows info and up, the log file keeps debug messages too
     stream_handler = logging.StreamHandler()
+    stream_handler.setLevel(logging.INFO)
     logger.addHandler(stream_handler)
 
     return logger

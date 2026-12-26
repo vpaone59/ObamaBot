@@ -20,13 +20,6 @@ class PredecessorStats(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     @commands.command()
     async def stats(self, ctx, *player_name):
         """

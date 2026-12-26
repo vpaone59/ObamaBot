@@ -30,13 +30,6 @@ class GifGenerator(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     @app_commands.command(name="gq", description="Search for GIFs using Giphy API")
     @app_commands.describe(query="The search query for the GIFs")
     async def get_random_gif(

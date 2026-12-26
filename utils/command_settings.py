@@ -38,7 +38,7 @@ def load_command_statuses() -> None:
 
     _statuses.clear()
     _statuses.update({(guild_id, name): enabled for guild_id, name, enabled in rows})
-    logger.info("Loaded %d saved command statuses", len(_statuses))
+    logger.debug("Loaded %d saved command statuses", len(_statuses))
 
 
 def is_enabled(guild_id: int, name: str) -> bool:

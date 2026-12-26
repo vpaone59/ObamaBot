@@ -30,9 +30,6 @@ class Feature(commands.GroupCog, group_name="feature", group_description="..."):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        logger.info("%s ready", self.__cog_name__)
 
     async def cog_app_command_error(self, interaction, error) -> None:
         # The command tree already logs the traceback, only answer the user

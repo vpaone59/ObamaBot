@@ -33,13 +33,6 @@ class ServerCommands(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     async def cog_check(self, ctx: commands.Context) -> bool:
         """
         Every command in this Cog is super admin only and must be run in a server

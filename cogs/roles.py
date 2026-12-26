@@ -19,13 +19,6 @@ class Roles(commands.Cog, name="Roles"):
     def __init__(self, client):
         self.client = client
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     @commands.command(name="hasrole", aliases=["hr"])
     @commands.cooldown(1, 3, commands.BucketType.user)
     async def hasRole(self, ctx, user: discord.Member = None, check=None):

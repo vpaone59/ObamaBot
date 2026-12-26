@@ -29,13 +29,6 @@ class Genius(commands.Cog):
         # Skip songs that have "remix", "live", etc.
         self.genius.skip_non_songs = True
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     @app_commands.command(
         name="bar",
         description="Get a random bar from a random song in the input artist's discography",

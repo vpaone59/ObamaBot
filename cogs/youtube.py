@@ -26,13 +26,6 @@ class Youtube(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     @commands.command(aliases=["get latest video", "latest video", "latest"])
     async def get_latest_video_command(
         self,

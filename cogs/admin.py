@@ -25,13 +25,6 @@ class Admin(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     async def manage_cog(self, action: str, cog_name: str) -> tuple[bool, str]:
         """
         Load, unload or reload one cog. Returns (success, message).

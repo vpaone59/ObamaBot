@@ -43,8 +43,6 @@ CHANNEL_NAME = "deadlock"
 ROLE_NAME = "Deadlock"
 # Without an API key, live Steam match history allows 10 requests an hour per IP
 CHECK_MINUTES = 10
-# Most games posted per player in one check, so a backlog after downtime doesn't flood the channel
-MAX_NEW_GAMES_PER_CHECK = 3
 # Hero and rank names are reloaded this often so new heroes show up without a restart
 ASSET_REFRESH = timedelta(days=1)
 API_DOWN_MESSAGE = "Couldn't reach the Deadlock API right now. Try again in a bit."
@@ -432,8 +430,9 @@ class Deadlock(
     @tasks.loop(minutes=CHECK_MINUTES)
     async def post_new_games(self) -> None:
         """
-        Post tracked players' new games to their server's Deadlock channel.
-        Friends in the same match get one post.
+        Post each tracked player's most recent game to their server's Deadlock channel,
+        unless it was already posted or played before they opted in. Older games missed
+        while the bot was offline are skipped. Friends in the same match get one post.
         """
         try:
             players = await asyncio.to_thread(get_tracked_players)
@@ -465,20 +464,19 @@ class Deadlock(
                 )
                 continue
 
+            if not history:
+                continue
+            latest = max(history, key=lambda match: match["match_id"])
+
             for player in account_players:
-                new_games = [
-                    match
-                    for match in history
-                    if match["match_id"] > player.last_match_id
-                    and match["start_time"] >= player.enabled_at.timestamp()
-                ]
-                if not new_games:
+                already_posted = latest["match_id"] <= player.last_match_id
+                before_opt_in = latest["start_time"] < player.enabled_at.timestamp()
+                if already_posted or before_opt_in:
                     continue
-                last_matches.append((player, new_games[0]["match_id"]))
-                for match in new_games[:MAX_NEW_GAMES_PER_CHECK]:
-                    posts[(player.channel_id, match["match_id"])].append(
-                        (player.discord_id, match)
-                    )
+                last_matches.append((player, latest["match_id"]))
+                posts[(player.channel_id, latest["match_id"])].append(
+                    (player.discord_id, latest)
+                )
 
         oldest_first = sorted(
             posts.items(), key=lambda post: post[1][0][1]["start_time"]

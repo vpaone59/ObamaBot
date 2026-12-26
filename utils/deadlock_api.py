@@ -120,11 +120,16 @@ class DeadlockAPI:
         response.raise_for_status()
         return response.json()
 
-    async def match_history(self, account_id: int) -> list[dict[str, Any]]:
+    async def match_history(
+        self, account_id: int, force_refetch: bool = False
+    ) -> list[dict[str, Any]]:
         """
-        A player's matches, newest first.
+        A player's matches, newest first. Stored history can be hours behind.
+        `force_refetch` pulls it from Steam right away, but the API only allows
+        about one of those an hour, so save it for commands people run by hand.
         """
-        return await self._get(f"/v1/players/{account_id}/match-history")
+        params = {"force_refetch": "true"} if force_refetch else {}
+        return await self._get(f"/v1/players/{account_id}/match-history", **params)
 
     async def hero_stats(self, account_id: int) -> list[dict[str, Any]]:
         """

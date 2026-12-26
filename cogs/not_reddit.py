@@ -74,8 +74,12 @@ class NotReddit(commands.Cog):
 
             # Fetch latest post
             async for post in subreddit.new(limit=1):
-                submission_datetime = datetime.datetime.fromtimestamp(post.created_utc)
-                time_difference = datetime.datetime.utcnow() - submission_datetime
+                submission_datetime = datetime.datetime.fromtimestamp(
+                    post.created_utc, datetime.UTC
+                )
+                time_difference = (
+                    datetime.datetime.now(datetime.UTC) - submission_datetime
+                )
 
                 # Calculate the hours and minutes
                 hours_ago = int(time_difference.total_seconds() // 3600)
@@ -113,12 +117,13 @@ class NotReddit(commands.Cog):
             posts = [post async for post in subreddit.new(limit=100)]
 
             # Filter posts from the last 24 hours
-            current_time = datetime.datetime.utcnow()
+            current_time = datetime.datetime.now(datetime.UTC)
             posts_within_last_24h = [
                 post
                 for post in posts
                 if (
-                    current_time - datetime.datetime.fromtimestamp(post.created_utc)
+                    current_time
+                    - datetime.datetime.fromtimestamp(post.created_utc, datetime.UTC)
                 ).total_seconds()
                 <= 86400
             ]
@@ -132,7 +137,7 @@ class NotReddit(commands.Cog):
             # Choose a random post from the filtered list
             random_post = random.choice(posts_within_last_24h)
             submission_datetime = datetime.datetime.fromtimestamp(
-                random_post.created_utc
+                random_post.created_utc, datetime.UTC
             )
             time_difference = current_time - submission_datetime
 

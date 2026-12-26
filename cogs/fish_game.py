@@ -113,13 +113,7 @@ class Fish(commands.Cog):
             logger.warning(
                 "OLLAMA env vars not set; Fish cog loaded without AI features."
             )
-            # still create a session for fallback name generation if desired
-            self.session = aiohttp.ClientSession()
-            logger.info("%s ready (limited)", self.__cog_name__)
-            return
-
         self.session = aiohttp.ClientSession()
-        logger.info("%s ready", self.__cog_name__)
 
     async def cog_unload(self):
         """Close aiohttp session when cog unloads."""

@@ -20,13 +20,6 @@ class Game(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     @commands.command()
     @commands.cooldown(1, 2, commands.BucketType.guild)
     async def roll(self, ctx):

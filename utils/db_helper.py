@@ -32,7 +32,7 @@ def initialize_connection_pool():
             password=DB_PASSWORD,
         )
         logger.info(
-            "PostgreSQL connection pool initialized | Host: %s:%s | Database: %s",
+            "Database connected | %s:%s/%s",
             DB_HOST,
             DB_PORT,
             DB_NAME,
@@ -87,7 +87,7 @@ def initialize_database():
         cursor.execute(sql_script)
         conn.commit()
 
-        logger.info("Database initialized successfully")
+        logger.debug("Database initialized successfully")
         cursor.close()
         return_database_connection(conn)
 

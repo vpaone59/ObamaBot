@@ -50,13 +50,6 @@ class Tasks(commands.Cog):
         self.running_tasks = {}
         self.previous_video_url = None
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     async def cog_load(self) -> None:
         """
         Start the tasks that run on their own when the cog is loaded

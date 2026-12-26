@@ -48,18 +48,11 @@ class Friends(commands.Cog):
         self.friend_guilds_locked = False
         self.work_guild_id = int(WORK_GUILD_ID) if WORK_GUILD_ID else None
         self.frank_channel_id = int(FRANK_CHANNEL_ID) if FRANK_CHANNEL_ID else None
-        logger.info(
+        logger.debug(
             "Friends cog initialized with reactions: %s, guild_lock: %s",
             self.user_reactions["toggle"],
             self.friend_guilds_locked,
         )
-
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
 
     @commands.Cog.listener()
     async def on_message(self, message):

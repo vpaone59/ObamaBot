@@ -76,11 +76,7 @@ class AIChat(commands.Cog):
         self.system_prompt = load_system_prompt()
 
     @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
+    async def on_ready(self) -> None:
         await self.check_model_available()
 
     async def check_model_available(self) -> None:

@@ -83,21 +83,33 @@ class ObamaBot(commands.Bot):
         logger.info("Synced %d commands to dev server %s", len(synced), guild.id)
 
     async def load_all_cogs(self) -> None:
-        for cog_file in COGS_DIR.rglob("*.py"):
+        """
+        Load every cog in cogs/ (not cogs/deprecated/) and log one summary line.
+        """
+        loaded: list[str] = []
+        failed: list[str] = []
+        for cog_file in sorted(COGS_DIR.glob("*.py")):
+            name = cog_file.stem
             try:
-                await self.load_extension(f"cogs.{cog_file.stem}")
-            except commands.ExtensionNotFound:
-                logger.debug(
-                    "%s - cog file not found (may be in deprecated/)", cog_file.stem
-                )
+                await self.load_extension(f"cogs.{name}")
             except commands.ExtensionError as e:
-                logger.error("%s - %s not loaded", e, cog_file.stem)
+                reason = e.original if isinstance(e, commands.ExtensionFailed) else e
+                failed.append(f"{name}: {type(reason).__name__} {reason}")
+                continue
+            loaded.append(name)
 
-        logger.info("Loaded *%s* cogs", len(self.cogs))
+        if failed:
+            logger.warning(
+                "%d cogs loaded, %d not loaded (%s)",
+                len(loaded),
+                len(failed),
+                "; ".join(failed),
+            )
+        else:
+            logger.info("%d cogs loaded", len(loaded))
 
     async def on_ready(self) -> None:
-        logger.info("Logged in as %s", self.user)
-        logger.info("Connected to %d servers", len(self.guilds))
+        logger.info("Logged in as %s | %d servers", self.user, len(self.guilds))
 
     async def on_message(self, message: discord.Message) -> None:
         # Ignore messages from the bot itself and other bots to prevent infinite loops

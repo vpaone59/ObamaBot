@@ -77,13 +77,6 @@ class Deadlock(
         self.assets_loaded_at: datetime | None = None
 
     @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
-    @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         """
         Turn off tracking for the server when its Deadlock channel is deleted.

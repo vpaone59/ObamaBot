@@ -42,7 +42,7 @@ async def main() -> None:
     except (OSError, ValueError, psycopg2.Error):
         logger.exception("Failed to initialize database")
         return
-    logger.info("Database initialization complete")
+    logger.debug("Database initialization complete")
 
     bot = ObamaBot(PREFIX, dev_guild_id=int(DEV_GUILD_ID) if DEV_GUILD_ID else None)
     try:

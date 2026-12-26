@@ -43,13 +43,6 @@ class NotReddit(commands.Cog):
             user_agent=USER_AGENT,
         )
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        """
-        Runs when the cog is loaded
-        """
-        logger.info("%s ready", self.__cog_name__)
-
     async def is_nsfw(self, subreddit):
         """
         Checks if the subreddit is NSFW

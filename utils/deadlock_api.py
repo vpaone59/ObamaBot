@@ -23,6 +23,10 @@ PROFILE_URL = re.compile(r"steamcommunity\.com/profiles/(\d+)")
 
 # player_match_outcome value for a game that didn't count, e.g. someone else left
 OUTCOME_NOT_SCORED = 5
+# game_mode and match_mode numbers in match history, in the order of the API's
+# ActiveMatchGameMode and ActiveMatchMode enums
+GAME_MODE_STREET_BRAWL = 4
+MATCH_MODE_LABELS = {1: "Unranked", 2: "Private lobby", 3: "vs Bots", 4: "Ranked"}
 
 
 def parse_account_id(text: str) -> int | None:
@@ -84,8 +88,10 @@ class LifetimeStats:
 def summarize_hero_stats(rows: list[dict[str, Any]], top: int = 3) -> LifetimeStats:
     """
     Add up per hero rows from /v1/players/hero-stats into lifetime totals.
+    Rows from several game modes can be mixed, a hero's rows are combined.
     """
     stats = LifetimeStats()
+    per_hero: dict[int, list[int]] = {}
     for row in rows:
         stats.matches += row["matches_played"]
         stats.wins += row["wins"]
@@ -93,12 +99,35 @@ def summarize_hero_stats(rows: list[dict[str, Any]], top: int = 3) -> LifetimeSt
         stats.deaths += row["deaths"]
         stats.assists += row["assists"]
         stats.seconds_played += row["time_played"]
+        hero = per_hero.setdefault(row["hero_id"], [0, 0])
+        hero[0] += row["matches_played"]
+        hero[1] += row["wins"]
 
-    by_matches = sorted(rows, key=lambda row: row["matches_played"], reverse=True)
+    by_matches = sorted(per_hero.items(), key=lambda item: item[1][0], reverse=True)
     stats.top_heroes = [
-        (row["hero_id"], row["matches_played"], row["wins"]) for row in by_matches[:top]
+        (hero_id, matches, wins) for hero_id, (matches, wins) in by_matches[:top]
     ]
     return stats
+
+
+def mode_label(match: dict[str, Any]) -> str:
+    if match["game_mode"] == GAME_MODE_STREET_BRAWL:
+        return "Street Brawl"
+    return MATCH_MODE_LABELS.get(match["match_mode"], "Other")
+
+
+def brawl_rounds(match: dict[str, Any]) -> str | None:
+    """
+    Street Brawl round score from the player's side, like "3 to 2".
+    """
+    if match["game_mode"] != GAME_MODE_STREET_BRAWL:
+        return None
+    scores = (match.get("brawl_score_team0"), match.get("brawl_score_team1"))
+    if None in scores:
+        return None
+    own = scores[match["player_team"]]
+    other = scores[1 - match["player_team"]]
+    return f"{own} to {other}"
 
 
 class DeadlockAPI:
@@ -131,11 +160,17 @@ class DeadlockAPI:
         params = {"force_refetch": "true"} if force_refetch else {}
         return await self._get(f"/v1/players/{account_id}/match-history", **params)
 
-    async def hero_stats(self, account_id: int) -> list[dict[str, Any]]:
+    async def hero_stats(
+        self, account_id: int, game_mode: str = "normal", match_mode: str | None = None
+    ) -> list[dict[str, Any]]:
         """
-        A player's stats on each hero they've played.
+        A player's stats on each hero they've played. `game_mode` is `normal` or
+        `street_brawl`. `match_mode` defaults to ranked and unranked together.
         """
-        return await self._get("/v1/players/hero-stats", account_ids=account_id)
+        params: dict[str, Any] = {"account_ids": account_id, "game_mode": game_mode}
+        if match_mode:
+            params["match_mode"] = match_mode
+        return await self._get("/v1/players/hero-stats", **params)
 
     async def rank_badge(self, account_id: int) -> int:
         """

@@ -8,8 +8,7 @@ import json
 import logging
 import os
 from datetime import datetime
-
-import pytz
+from zoneinfo import ZoneInfo
 
 # Create the log file and directory if it doesn't already exist
 LOG_DIR = "./logs"
@@ -17,6 +16,8 @@ log_file_path = os.path.join(LOG_DIR, "bot.log")
 
 if not os.path.exists(LOG_DIR):
     os.makedirs(LOG_DIR)
+
+LOG_TIMEZONE = ZoneInfo("America/New_York")
 
 if not os.path.exists(log_file_path):
     with open(log_file_path, "w+", encoding="utf-8"):
@@ -30,14 +31,11 @@ class JsonFormatter(logging.Formatter):
 
     def format(self, record):
         log_record = {
-            "asctime": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "asctime": datetime.now(LOG_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"),
             "name": record.name,
             "levelname": record.levelname,
             "message": record.getMessage(),
         }
-        # Adjust time zone to EST for more accurate logging
-        est = pytz.timezone("US/Eastern")
-        log_record["asctime"] = datetime.now(est).strftime("%Y-%m-%d %H:%M:%S")
         return json.dumps(log_record)
 
 

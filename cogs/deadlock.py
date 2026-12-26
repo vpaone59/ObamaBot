@@ -18,6 +18,9 @@ from discord.ext import commands, tasks
 
 from utils.deadlock_api import (
     DeadlockAPI,
+    LifetimeStats,
+    brawl_rounds,
+    mode_label,
     parse_account_id,
     player_won,
     rank_name,
@@ -39,6 +42,12 @@ from utils.logging_config import create_new_logger
 
 logger = create_new_logger(__name__)
 
+# /deadlock stats mode choice -> (label, game_mode, match_mode)
+STATS_MODES: dict[str, tuple[str, str, str | None]] = {
+    "normal": ("Normal", "normal", None),
+    "street_brawl": ("Street Brawl", "street_brawl", None),
+    "ranked": ("Ranked", "normal", "ranked"),
+}
 CHANNEL_NAME = "deadlock"
 ROLE_NAME = "Deadlock"
 # Without an API key, live Steam match history allows 10 requests an hour per IP
@@ -58,6 +67,17 @@ FRIEND_CODE_HINT = (
 def format_duration(seconds: int) -> str:
     minutes, seconds = divmod(seconds, 60)
     return f"{minutes}:{seconds:02d}"
+
+
+def format_mode_stats(stats: LifetimeStats) -> str:
+    hours = stats.seconds_played // 3600
+    return "\n".join(
+        [
+            f"{stats.matches:,} games - {stats.wins / stats.matches:.0%} wins",
+            f"K/D/A {stats.kills / stats.matches:.1f} / {stats.deaths / stats.matches:.1f} / {stats.assists / stats.matches:.1f}",
+            f"{hours:,} hour{'' if hours == 1 else 's'}",
+        ]
+    )
 
 
 def format_souls(net_worth: int) -> str:
@@ -176,7 +196,7 @@ class Deadlock(
         )
         for discord_id, entry in entries:
             result = result_label(entry)
-            stat_line = " · ".join(
+            stat_line = " - ".join(
                 [
                     f"K/D/A {entry['player_kills']}/{entry['player_deaths']}/{entry['player_assists']}",
                     f"Souls {format_souls(entry['net_worth'])}",
@@ -184,19 +204,22 @@ class Deadlock(
                     f"Denies {entry['denies']}",
                 ]
             )
+            rounds = brawl_rounds(entry)
+            if rounds:
+                stat_line = f"Rounds {rounds} - {stat_line}"
             lines = [f"<@{discord_id}>", stat_line]
             if entry.get("ranked_display_badge"):
                 lines.append(
                     f"Rank {rank_name(entry['ranked_display_badge'], self.rank_tiers)}"
                 )
             embed.add_field(
-                name=f"{result} as {self.hero_name(entry['hero_id'])}",
+                name=f"{result} as {self.hero_name(entry['hero_id'])} - {mode_label(entry)}",
                 value="\n".join(lines),
                 inline=False,
             )
 
         embed.set_footer(
-            text=f"Match {match['match_id']} · {format_duration(match['match_duration_s'])}"
+            text=f"Match {match['match_id']} - {format_duration(match['match_duration_s'])}"
         )
         icon = (self.heroes.get(match["hero_id"]) or {}).get("icon")
         if len(entries) == 1 and icon:
@@ -346,19 +369,41 @@ class Deadlock(
         await interaction.followup.send(message, ephemeral=True)
 
     @app_commands.command(name="stats", description="Lifetime Deadlock stats")
-    @app_commands.describe(member="Whose stats to show. Defaults to you")
+    @app_commands.describe(
+        member="Whose stats to show. Defaults to you",
+        mode="Which games to count. Defaults to normal and Street Brawl side by side",
+    )
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name=label, value=value)
+            for value, (label, _, _) in STATS_MODES.items()
+        ]
+    )
     async def stats(
-        self, interaction: discord.Interaction, member: discord.Member | None = None
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member | None = None,
+        mode: str | None = None,
     ) -> None:
         member = member or interaction.user
         account_id = await self.linked_account_or_reply(interaction, member)
         if account_id is None:
             return
 
+        modes = [mode] if mode else ["normal", "street_brawl"]
         await interaction.response.defer()
         await self.load_assets()
         try:
-            rows = await self.api.hero_stats(account_id)
+            results = await asyncio.gather(
+                *(
+                    self.api.hero_stats(
+                        account_id,
+                        game_mode=STATS_MODES[key][1],
+                        match_mode=STATS_MODES[key][2],
+                    )
+                    for key in modes
+                )
+            )
         except httpx.HTTPError:
             await interaction.followup.send(API_DOWN_MESSAGE)
             return
@@ -367,10 +412,15 @@ class Deadlock(
         except httpx.HTTPError:
             badge = None
 
-        stats = summarize_hero_stats(rows)
-        if not stats.matches:
+        per_mode = {
+            key: summarize_hero_stats(rows)
+            for key, rows in zip(modes, results, strict=True)
+        }
+        overall = summarize_hero_stats([row for rows in results for row in rows])
+        labels = [STATS_MODES[key][0] for key in modes]
+        if not overall.matches:
             await interaction.followup.send(
-                f"No Deadlock games found for {member.display_name} yet."
+                f"No {' or '.join(labels)} games found for {member.display_name} yet."
             )
             return
 
@@ -381,25 +431,22 @@ class Deadlock(
         embed.add_field(
             name="Rank",
             value=rank_name(badge, self.rank_tiers) if badge is not None else "Unknown",
+            inline=False,
         )
-        embed.add_field(name="Matches", value=f"{stats.matches:,}")
-        embed.add_field(name="Win rate", value=f"{stats.wins / stats.matches:.0%}")
-        embed.add_field(
-            name="Average K/D/A",
-            value=f"{stats.kills / stats.matches:.1f} / {stats.deaths / stats.matches:.1f} / {stats.assists / stats.matches:.1f}",
-        )
-        embed.add_field(
-            name="Time played", value=f"{stats.seconds_played // 3600:,} hours"
-        )
+        for key, stats in per_mode.items():
+            embed.add_field(
+                name=STATS_MODES[key][0],
+                value=format_mode_stats(stats) if stats.matches else "No games yet",
+            )
         embed.add_field(
             name="Top heroes",
             value="\n".join(
                 f"{self.hero_name(hero_id)}: {matches} games, {wins / matches:.0%} wins"
-                for hero_id, matches, wins in stats.top_heroes
+                for hero_id, matches, wins in overall.top_heroes
             ),
             inline=False,
         )
-        embed.set_footer(text="Ranked and unranked games")
+        embed.set_footer(text=f"{' and '.join(labels)} games")
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(

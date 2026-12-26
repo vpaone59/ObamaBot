@@ -45,7 +45,10 @@ ROLE_NAME = "Deadlock"
 CHECK_MINUTES = 10
 # Hero and rank names are reloaded this often so new heroes show up without a restart
 ASSET_REFRESH = timedelta(days=1)
+# How long to stop asking for refetches after the API says no, when it doesn't say how long
+REFETCH_BACKOFF = timedelta(hours=1)
 API_DOWN_MESSAGE = "Couldn't reach the Deadlock API right now. Try again in a bit."
+STALE_HISTORY_NOTE = "Couldn't get a fresh copy from Steam right now, so this might not be the very latest game."
 FRIEND_CODE_HINT = (
     "Use your Steam friend code (on Steam's Add a Friend page) or a "
     "`steamcommunity.com/profiles/...` link. Custom `/id/` links aren't supported."
@@ -75,6 +78,7 @@ class Deadlock(
         self.heroes: dict[int, dict[str, str | None]] = {}
         self.rank_tiers: dict[int, str] = {}
         self.assets_loaded_at: datetime | None = None
+        self.refetch_blocked_until: datetime | None = None
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -412,20 +416,55 @@ class Deadlock(
 
         await interaction.response.defer()
         await self.load_assets()
-        try:
-            history = await self.api.match_history(account_id)
-        except httpx.HTTPError:
-            await interaction.followup.send(API_DOWN_MESSAGE)
-            return
+        history = await self.refetched_history(account_id)
+        is_fresh = history is not None
+        if history is None:
+            try:
+                history = await self.api.match_history(account_id)
+            except httpx.HTTPError:
+                await interaction.followup.send(API_DOWN_MESSAGE)
+                return
 
         if not history:
             await interaction.followup.send(
                 f"No Deadlock games found for {member.display_name} yet."
             )
             return
+        note = None if is_fresh else STALE_HISTORY_NOTE
         await interaction.followup.send(
-            embed=self.match_embed([(member.id, history[0])])
+            note, embed=self.match_embed([(member.id, history[0])])
         )
+
+    async def refetched_history(self, account_id: int) -> list[dict[str, Any]] | None:
+        """
+        Match history pulled from Steam right away, or None when the API won't do a
+        refetch right now. A refused refetch pauses them for as long as the API asks.
+        A refetch also updates the stored history the post loop reads.
+        """
+        now = datetime.now(UTC)
+        if self.refetch_blocked_until and now < self.refetch_blocked_until:
+            return None
+        try:
+            return await self.api.match_history(account_id, force_refetch=True)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 429:
+                retry_after = error.response.headers.get("Retry-After", "")
+                wait = (
+                    timedelta(seconds=int(retry_after))
+                    if retry_after.isdigit()
+                    else REFETCH_BACKOFF
+                )
+                self.refetch_blocked_until = now + wait
+                logger.info(
+                    "Deadlock refetch limit hit, pausing refetches for %s", wait
+                )
+            else:
+                logger.warning(
+                    "Deadlock refetch failed with status %s", error.response.status_code
+                )
+        except httpx.RequestError:
+            logger.warning("Deadlock refetch request failed")
+        return None
 
     @tasks.loop(minutes=CHECK_MINUTES)
     async def post_new_games(self) -> None:

@@ -6,7 +6,7 @@ A general purpose Discord Bot with some fun interactions. Used as a base to lear
 ## Important Prerequisite Setup Before Running (DO NOT SKIP)
 - You **must** have a Discord Bot Token https://discord.com/developers/applications.
 
-- Requires Python3.11 >=
+- Requires Python 3.11.5 or newer
 
 Setup your environment file with the required variables.
 ```

@@ -95,7 +95,7 @@ Hold this project to the same bar as a well run Django project, written in stron
 
 ObamaBot is a Discord.py bot with a modular Cog-based architecture. It's a general-purpose entertainment bot with features ranging from games to API integrations (Google Maps, Genius lyrics, Reddit, Giphy, etc.).
 
-**Key Tech Stack:** Python 3.11+, discord.py 2.6.4, PostgreSQL, Docker
+**Key Tech Stack:** Python 3.11.5+, discord.py 2.6.4, PostgreSQL, Docker
 
 ## Architecture & Key Patterns
 
@@ -315,4 +315,4 @@ Deprecated cogs are marked with `⚠️ DEPRECATED` in docstrings and moved to `
 ---
 
 **Last Updated:** November 2026
-**Python Version:** 3.11+
+**Python Version:** 3.11.5+

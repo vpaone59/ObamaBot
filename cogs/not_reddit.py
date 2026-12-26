@@ -2,9 +2,9 @@
 Reddit API Cog for ObamaBot https://github.com/vpaone59
 """
 
-import datetime
 import os
 import random
+from datetime import UTC, datetime
 from typing import Optional
 
 import asyncpraw
@@ -58,7 +58,9 @@ class NotReddit(commands.Cog):
         return subreddit.over18
 
     @commands.command(aliases=["lp", "get_latest_post"])
-    async def get_latest_post_from_subreddit(self, ctx, subreddit):
+    async def get_latest_post_from_subreddit(
+        self, ctx: commands.Context, subreddit: str
+    ) -> None:
         """
         Get the most recent post on a non-NSFW subreddit
         """
@@ -74,8 +76,8 @@ class NotReddit(commands.Cog):
 
             # Fetch latest post
             async for post in subreddit.new(limit=1):
-                submission_datetime = datetime.datetime.fromtimestamp(post.created_utc)
-                time_difference = datetime.datetime.utcnow() - submission_datetime
+                submission_datetime = datetime.fromtimestamp(post.created_utc, UTC)
+                time_difference = datetime.now(UTC) - submission_datetime
 
                 # Calculate the hours and minutes
                 hours_ago = int(time_difference.total_seconds() // 3600)
@@ -95,7 +97,9 @@ class NotReddit(commands.Cog):
             await ctx.send(f"An error occurred: {e}")
 
     @commands.command(aliases=["rp", "get_random_post"])
-    async def get_random_post_from_prev_day(self, ctx, subreddit):
+    async def get_random_post_from_prev_day(
+        self, ctx: commands.Context, subreddit: str
+    ) -> None:
         """
         Get a random Reddit post from a non-NSFW subreddit within the last 24 hours
         """
@@ -113,12 +117,12 @@ class NotReddit(commands.Cog):
             posts = [post async for post in subreddit.new(limit=100)]
 
             # Filter posts from the last 24 hours
-            current_time = datetime.datetime.utcnow()
+            current_time = datetime.now(UTC)
             posts_within_last_24h = [
                 post
                 for post in posts
                 if (
-                    current_time - datetime.datetime.fromtimestamp(post.created_utc)
+                    current_time - datetime.fromtimestamp(post.created_utc, UTC)
                 ).total_seconds()
                 <= 86400
             ]
@@ -131,9 +135,7 @@ class NotReddit(commands.Cog):
 
             # Choose a random post from the filtered list
             random_post = random.choice(posts_within_last_24h)
-            submission_datetime = datetime.datetime.fromtimestamp(
-                random_post.created_utc
-            )
+            submission_datetime = datetime.fromtimestamp(random_post.created_utc, UTC)
             time_difference = current_time - submission_datetime
 
             # Calculate the hours and minutes

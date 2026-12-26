@@ -7,7 +7,7 @@ Uses the Deadlock API https://api.deadlock-api.com
 
 import asyncio
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import discord
@@ -26,6 +26,7 @@ from utils.deadlock_api import (
 )
 from utils.deadlock_players import (
     TrackedPlayer,
+    disable_guild_tracking,
     disable_tracking,
     enable_tracking,
     get_channel,
@@ -44,6 +45,8 @@ ROLE_NAME = "Deadlock"
 CHECK_MINUTES = 10
 # Most games posted per player in one check, so a backlog after downtime doesn't flood the channel
 MAX_NEW_GAMES_PER_CHECK = 3
+# Hero and rank names are reloaded this often so new heroes show up without a restart
+ASSET_REFRESH = timedelta(days=1)
 API_DOWN_MESSAGE = "Couldn't reach the Deadlock API right now. Try again in a bit."
 FRIEND_CODE_HINT = (
     "Use your Steam friend code (on Steam's Add a Friend page) or a "
@@ -73,6 +76,7 @@ class Deadlock(
         self.api = DeadlockAPI()
         self.heroes: dict[int, dict[str, str | None]] = {}
         self.rank_tiers: dict[int, str] = {}
+        self.assets_loaded_at: datetime | None = None
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -80,6 +84,29 @@ class Deadlock(
         Runs when the cog is loaded
         """
         logger.info("%s ready", self.__cog_name__)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        """
+        Turn off tracking for the server when its Deadlock channel is deleted.
+        """
+        try:
+            saved = await asyncio.to_thread(get_channel, channel.guild.id)
+            if saved is None or saved.channel_id != channel.id:
+                return
+            await self.turn_off_guild(channel.guild.id)
+        except psycopg2.Error:
+            logger.exception(
+                "Could not turn off Deadlock tracking for server %s", channel.guild.id
+            )
+
+    async def turn_off_guild(self, guild_id: int) -> None:
+        count = await asyncio.to_thread(disable_guild_tracking, guild_id)
+        logger.info(
+            "Deadlock channel in server %s is gone, turned off tracking for %d players",
+            guild_id,
+            count,
+        )
 
     async def cog_load(self) -> None:
         self.post_new_games.start()
@@ -108,9 +135,12 @@ class Deadlock(
 
     async def load_assets(self) -> None:
         """
-        Load hero and rank names once. Lookups fall back to IDs until this succeeds.
+        Load hero and rank names, and reload them once they're a day old.
+        If a reload fails the old names are kept. Lookups fall back to IDs until
+        the first load succeeds.
         """
-        if self.heroes and self.rank_tiers:
+        now = datetime.now(UTC)
+        if self.assets_loaded_at and now - self.assets_loaded_at < ASSET_REFRESH:
             return
         try:
             self.heroes, self.rank_tiers = await asyncio.gather(
@@ -118,6 +148,8 @@ class Deadlock(
             )
         except httpx.HTTPError:
             logger.warning("Could not load Deadlock hero and rank names")
+            return
+        self.assets_loaded_at = now
 
     def hero_name(self, hero_id: int) -> str:
         return (self.heroes.get(hero_id) or {}).get("name") or f"Hero {hero_id}"
@@ -185,7 +217,7 @@ class Deadlock(
             else f"{member.display_name} hasn't"
         )
         await interaction.response.send_message(
-            f"{who} linked a Deadlock account. Use `/deadlock track` in the Deadlock channel.",
+            f"{who} linked a Deadlock account. Link one with `/deadlock track`.",
             ephemeral=True,
         )
         return None
@@ -239,7 +271,7 @@ class Deadlock(
         )
         await interaction.followup.send(
             f"Deadlock games go in {channel.mention}, which only {role.mention} can see. "
-            "Give the role to anyone who wants in, then they opt in there with `/deadlock track`.",
+            "Give the role to anyone who wants in, then they opt in with `/deadlock track` from any channel.",
             ephemeral=True,
         )
 
@@ -261,13 +293,13 @@ class Deadlock(
                 ephemeral=True,
             )
             return
-        if interaction.channel_id != saved.channel_id:
+        if interaction.guild.get_channel(saved.channel_id) is None:
             await interaction.response.send_message(
-                f"Use this in <#{saved.channel_id}>. Ask an admin for the "
-                f"<@&{saved.role_id}> role if you can't see it.",
+                "The Deadlock channel was deleted. An admin can make a new one with `/deadlock setup`.",
                 ephemeral=True,
             )
             return
+        where = f"<#{saved.channel_id}>"
 
         player = await asyncio.to_thread(get_player, guild_id, user.id)
 
@@ -280,14 +312,16 @@ class Deadlock(
             elif player.enabled:
                 await asyncio.to_thread(disable_tracking, guild_id, user.id)
                 await interaction.response.send_message(
-                    f"{user.mention} stopped posting their Deadlock games."
+                    f"Your Deadlock games won't be posted in {where} anymore.",
+                    ephemeral=True,
                 )
             else:
                 await asyncio.to_thread(
                     enable_tracking, guild_id, user.id, player.account_id
                 )
                 await interaction.response.send_message(
-                    f"{user.mention}'s Deadlock games will be posted here again."
+                    f"Your Deadlock games will be posted in {where} again.",
+                    ephemeral=True,
                 )
             return
 
@@ -299,15 +333,15 @@ class Deadlock(
             )
             return
 
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         await asyncio.to_thread(enable_tracking, guild_id, user.id, account_id)
-        message = f"{user.mention}'s Deadlock games will be posted here."
+        message = f"Your Deadlock games will be posted in {where}."
         try:
             if not await self.api.match_history(account_id):
                 message += " No games were found for that account yet, so double check the friend code."
         except httpx.HTTPError:
             logger.warning("Could not check match history for account %s", account_id)
-        await interaction.followup.send(message)
+        await interaction.followup.send(message, ephemeral=True)
 
     @app_commands.command(name="stats", description="Lifetime Deadlock stats")
     @app_commands.describe(member="Whose stats to show. Defaults to you")
@@ -406,6 +440,7 @@ class Deadlock(
         except psycopg2.Error:
             logger.exception("Could not load tracked Deadlock players")
             return
+        players = await self.drop_missing_channels(players)
         if not players:
             return
 
@@ -450,9 +485,6 @@ class Deadlock(
         )
         for (channel_id, match_id), entries in oldest_first:
             channel = self.bot.get_channel(channel_id)
-            if channel is None:
-                logger.warning("Deadlock channel %s not found", channel_id)
-                continue
             try:
                 await channel.send(embed=self.match_embed(entries))
             except discord.DiscordException:
@@ -461,12 +493,47 @@ class Deadlock(
                     match_id,
                     channel_id,
                 )
+                continue
+            match = entries[0][1]
+            ended = match["start_time"] + match["match_duration_s"]
+            logger.info(
+                "Posted Deadlock match %s, %d minutes after it ended",
+                match_id,
+                (datetime.now(UTC).timestamp() - ended) // 60,
+            )
 
         for player, match_id in last_matches:
             await asyncio.to_thread(
                 set_last_match, player.guild_id, player.discord_id, match_id
             )
-        logger.info("Posted %d Deadlock matches", len(posts))
+
+    async def drop_missing_channels(
+        self, players: list[TrackedPlayer]
+    ) -> list[TrackedPlayer]:
+        """
+        Catch Deadlock channels deleted while the bot was offline and turn off
+        tracking for those servers. Servers that are unavailable or that the bot
+        left are skipped without changing anything.
+        """
+        usable: list[TrackedPlayer] = []
+        gone: set[int] = set()
+        for player in players:
+            guild = self.bot.get_guild(player.guild_id)
+            if guild is None or guild.unavailable:
+                continue
+            if guild.get_channel(player.channel_id) is None:
+                gone.add(player.guild_id)
+                continue
+            usable.append(player)
+
+        for guild_id in gone:
+            try:
+                await self.turn_off_guild(guild_id)
+            except psycopg2.Error:
+                logger.exception(
+                    "Could not turn off Deadlock tracking for server %s", guild_id
+                )
+        return usable
 
     @post_new_games.before_loop
     async def before_post_new_games(self) -> None:

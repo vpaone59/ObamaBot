@@ -115,7 +115,7 @@ logger = create_new_logger(__name__)
 class Friends(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-    
+
 
 async def setup(bot):
     await bot.add_cog(Friends(bot))

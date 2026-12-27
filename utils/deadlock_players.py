@@ -107,6 +107,32 @@ def enable_tracking(guild_id: int, discord_id: int, account_id: int) -> None:
         return_database_connection(conn)
 
 
+def save_account(guild_id: int, discord_id: int, account_id: int) -> None:
+    """
+    Remember a user's Steam account without turning posts on. Someone already tracked
+    stays tracked, and only games from now on are posted for a changed account.
+    """
+    conn = get_database_connection()
+    try:
+        with conn, conn.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO deadlock_players (guild_id, discord_id, account_id, enabled)
+                VALUES (%s, %s, %s, FALSE)
+                ON CONFLICT (guild_id, discord_id) DO UPDATE
+                SET account_id = EXCLUDED.account_id,
+                    enabled_at = CASE
+                        WHEN deadlock_players.account_id = EXCLUDED.account_id
+                        THEN deadlock_players.enabled_at
+                        ELSE CURRENT_TIMESTAMP
+                    END
+                """,
+                (guild_id, discord_id, account_id),
+            )
+    finally:
+        return_database_connection(conn)
+
+
 def disable_tracking(guild_id: int, discord_id: int) -> None:
     """
     Turn off post-game posts. The Steam account stays linked for /deadlock stats.

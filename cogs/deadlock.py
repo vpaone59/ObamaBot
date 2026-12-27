@@ -35,6 +35,7 @@ from utils.deadlock_players import (
     get_channel,
     get_player,
     get_tracked_players,
+    save_account,
     set_channel,
     set_last_match,
 )
@@ -169,9 +170,12 @@ class Deadlock(
     def hero_name(self, hero_id: int) -> str:
         return (self.heroes.get(hero_id) or {}).get("name") or f"Hero {hero_id}"
 
-    def match_embed(self, entries: list[tuple[int, dict[str, Any]]]) -> discord.Embed:
+    def match_embed(
+        self, entries: list[tuple[int | None, dict[str, Any]]]
+    ) -> discord.Embed:
         """
         One embed for a match, with a field for each (discord_id, match history entry).
+        discord_id is None for an account looked up by friend code.
         """
         match = entries[0][1]
         results = {player_won(entry) for _, entry in entries}
@@ -200,7 +204,12 @@ class Deadlock(
             rounds = brawl_rounds(entry)
             if rounds:
                 stat_line = f"Rounds {rounds} - {stat_line}"
-            lines = [f"<@{discord_id}>", stat_line]
+            player = (
+                f"<@{discord_id}>"
+                if discord_id
+                else f"Friend code {entry['account_id']}"
+            )
+            lines = [player, stat_line]
             if entry.get("ranked_display_badge"):
                 lines.append(
                     f"Rank {rank_name(entry['ranked_display_badge'], self.rank_tiers)}"
@@ -235,7 +244,7 @@ class Deadlock(
             else f"{member.display_name} hasn't"
         )
         await interaction.response.send_message(
-            f"{who} linked a Deadlock account. Link one with `/deadlock track`.",
+            f"{who} linked a Deadlock account. Link one with `/deadlock link`.",
             ephemeral=True,
         )
         return None
@@ -297,7 +306,7 @@ class Deadlock(
         name="track", description="Turn posting your Deadlock games on or off"
     )
     @app_commands.describe(
-        account="Your Steam friend code or steamcommunity.com/profiles link. Needed the first time"
+        account="Your Steam friend code or profile link. Not needed after /deadlock link"
     )
     async def track(
         self, interaction: discord.Interaction, account: str | None = None
@@ -338,7 +347,7 @@ class Deadlock(
                     enable_tracking, guild_id, user.id, player.account_id
                 )
                 await interaction.response.send_message(
-                    f"Your Deadlock games will be posted in {where} again.",
+                    f"Your Deadlock games will be posted in {where}.",
                     ephemeral=True,
                 )
             return
@@ -360,6 +369,45 @@ class Deadlock(
         except httpx.HTTPError:
             logger.warning("Could not check match history for account %s", account_id)
         await interaction.followup.send(message, ephemeral=True)
+
+    @app_commands.command(
+        name="link", description="Save your Steam account for Deadlock commands"
+    )
+    @app_commands.describe(
+        account="Your Steam friend code or steamcommunity.com/profiles link"
+    )
+    async def link(self, interaction: discord.Interaction, account: str) -> None:
+        """
+        Save or change the user's account without turning posts on.
+        """
+        account_id = parse_account_id(account)
+        if account_id is None:
+            await interaction.response.send_message(
+                f"That isn't a Steam account I can use. {FRIEND_CODE_HINT}",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        guild_id, user_id = interaction.guild_id, interaction.user.id
+        await asyncio.to_thread(save_account, guild_id, user_id, account_id)
+        player = await asyncio.to_thread(get_player, guild_id, user_id)
+
+        message = f"Saved friend code {account_id}"
+        try:
+            name = await self.api.steam_name(account_id)
+            if name:
+                message += f" (Steam name: {discord.utils.escape_markdown(name)})"
+        except httpx.HTTPError:
+            logger.warning("Could not look up Steam name for account %s", account_id)
+        message += ". `/deadlock last` and `/deadlock stats` will use it."
+        if player.enabled:
+            message += " Your game posts now follow this account."
+        else:
+            message += " To post your games automatically, run `/deadlock track`."
+        await interaction.followup.send(
+            message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        )
 
     @app_commands.command(name="stats", description="Lifetime Deadlock stats")
     @app_commands.describe(
@@ -445,14 +493,37 @@ class Deadlock(
     @app_commands.command(
         name="last", description="Stats from the most recent Deadlock game"
     )
-    @app_commands.describe(member="Whose game to show. Defaults to you")
+    @app_commands.describe(
+        member="Whose game to show. Defaults to you",
+        account="Any Steam friend code or steamcommunity.com/profiles link, no linking needed",
+    )
     async def last(
-        self, interaction: discord.Interaction, member: discord.Member | None = None
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member | None = None,
+        account: str | None = None,
     ) -> None:
-        member = member or interaction.user
-        account_id = await self.linked_account_or_reply(interaction, member)
-        if account_id is None:
+        if member and account:
+            await interaction.response.send_message(
+                "Pick a member or an account, not both.", ephemeral=True
+            )
             return
+
+        if account:
+            account_id = parse_account_id(account)
+            if account_id is None:
+                await interaction.response.send_message(
+                    f"That isn't a Steam account I can use. {FRIEND_CODE_HINT}",
+                    ephemeral=True,
+                )
+                return
+            discord_id, who = None, f"friend code {account_id}"
+        else:
+            member = member or interaction.user
+            account_id = await self.linked_account_or_reply(interaction, member)
+            if account_id is None:
+                return
+            discord_id, who = member.id, member.display_name
 
         await interaction.response.defer()
         await self.load_assets()
@@ -466,13 +537,11 @@ class Deadlock(
                 return
 
         if not history:
-            await interaction.followup.send(
-                f"No Deadlock games found for {member.display_name} yet."
-            )
+            await interaction.followup.send(f"No Deadlock games found for {who} yet.")
             return
         note = None if is_fresh else STALE_HISTORY_NOTE
         await interaction.followup.send(
-            note, embed=self.match_embed([(member.id, history[0])])
+            note, embed=self.match_embed([(discord_id, history[0])])
         )
 
     async def refetched_history(self, account_id: int) -> list[dict[str, Any]] | None:

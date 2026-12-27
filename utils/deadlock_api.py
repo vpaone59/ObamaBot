@@ -172,6 +172,13 @@ class DeadlockAPI:
             params["match_mode"] = match_mode
         return await self._get("/v1/players/hero-stats", **params)
 
+    async def steam_name(self, account_id: int) -> str | None:
+        """
+        The account's Steam display name, or None if the API doesn't know it.
+        """
+        profiles = await self._get("/v1/players/steam", account_ids=account_id)
+        return profiles[0]["personaname"] if profiles else None
+
     async def rank_badge(self, account_id: int) -> int:
         """
         A player's current rank badge, 0 when unranked.

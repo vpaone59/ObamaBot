@@ -23,7 +23,7 @@ from utils.logging_config import create_new_logger
 
 logger = create_new_logger(__name__)
 
-OLLAMA_API_URL = os.getenv("OLLAMA_API_URL", "localhost:11434")
+OLLAMA_API_URL = os.getenv("OLLAMA_API_URL")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:1b")
 OLLAMA_OPTIONS = {"temperature": 0.7, "num_ctx": 2048}
 OLLAMA_TIMEOUT_SECONDS = 60
@@ -83,7 +83,10 @@ class AIChat(commands.Cog):
         try:
             response = await self.client.list()
         except OLLAMA_ERRORS:
-            logger.warning("Ollama is not reachable at %s", OLLAMA_API_URL)
+            logger.warning(
+                "Ollama is not reachable at %s. Chat won't work until it is running",
+                OLLAMA_API_URL,
+            )
             return
 
         models = [model.model for model in response.models]
@@ -178,8 +181,11 @@ class AIChat(commands.Cog):
         return reply
 
 
-async def setup(bot: commands.Bot):
+async def setup(bot: commands.Bot) -> None:
     """
-    Add the cog to the bot
+    Add the cog to the bot, only if an Ollama URL is set
     """
+    if not OLLAMA_API_URL:
+        logger.warning("OLLAMA_API_URL is not set. Chat feature not loaded.")
+        return
     await bot.add_cog(AIChat(bot))

@@ -7,6 +7,7 @@ Remembers the recent conversation with each user.
 
 import asyncio
 import os
+import random
 import re
 import time
 from pathlib import Path
@@ -40,6 +41,19 @@ MAX_HISTORY_MESSAGE_CHARS = 500
 DISCORD_MESSAGE_LIMIT = 2000
 FAILED_REPLY = "I'm unable to generate a response right now. Please try again."
 
+# Catch requests for code, scripts, regex, SQL queries, etc. and refuse them.
+CODE_REQUEST = re.compile(
+    r"\b(write|make|create|generate|build|give|show|send|code|need|want)\b.{0,60}"
+    r"\b(code|script|program|function|one-?liner|regex|(sql|bash|shell) (query|command))\b",
+    re.IGNORECASE | re.DOTALL,
+)
+CODE_REFUSALS = (
+    "Now, look, I've been asked to do a lot of things in my career, but writing code isn't one of them. ",
+    "I had a whole administration, and not once did anybody hand me the keyboard.",
+    "Let me be clear: I do speeches, not scripts.",
+    "I appreciate the confidence, but the last time I touched a computer, three agencies had to get involved.",
+)
+
 
 def load_system_prompt() -> str:
     try:
@@ -55,6 +69,11 @@ def strip_speaker_prefix(text: str, user_name: str) -> str:
     """Remove a leading "ObamaBot:" or "<user_name>:" the model may echo."""
     pattern = rf"^\s*(ObamaBot|{re.escape(user_name)})\s*:\s*"
     return re.sub(pattern, "", text.strip(), flags=re.IGNORECASE).strip()
+
+
+def is_code_request(query: str) -> bool:
+    """Whether the user is asking the bot to write code, e.g. "write me a python script"."""
+    return CODE_REQUEST.search(query) is not None
 
 
 def shorten(content: str) -> str:
@@ -100,7 +119,9 @@ class AIChat(commands.Cog):
     async def askobama(self, interaction: Interaction, query: str) -> None:
         await interaction.response.defer()
         reply = await self.reply_to(interaction.user, query)
-        await interaction.followup.send(reply)
+        await interaction.followup.send(
+            reply, allowed_mentions=discord.AllowedMentions.none()
+        )
 
     @commands.command(aliases=["obama", "askobama"])
     async def chat(self, ctx: commands.Context, *, query: str | None = None) -> None:
@@ -115,12 +136,17 @@ class AIChat(commands.Cog):
 
         async with ctx.typing():
             reply = await self.reply_to(ctx.author, query)
-        await ctx.send(reply)
+        await ctx.send(reply, allowed_mentions=discord.AllowedMentions.none())
 
     async def reply_to(self, user: discord.abc.User, query: str) -> str:
         """
         Generate a reply to a user's message with their recent history, and save the exchange.
+        Requests for code get a canned refusal and are not saved.
         """
+        if is_code_request(query):
+            logger.info("Refused a code request from user %s", user.id)
+            return random.choice(CODE_REFUSALS)
+
         try:
             history = await asyncio.to_thread(get_recent_messages, user.id)
         except psycopg2.Error:
@@ -161,7 +187,10 @@ class AIChat(commands.Cog):
         start = time.perf_counter()
         try:
             response = await self.client.chat(
-                model=OLLAMA_MODEL, messages=messages, options=OLLAMA_OPTIONS
+                model=OLLAMA_MODEL,
+                messages=messages,
+                options=OLLAMA_OPTIONS,
+                think=False,
             )
         except OLLAMA_ERRORS:
             logger.exception("Ollama chat request failed | Model: %s", OLLAMA_MODEL)
@@ -175,6 +204,9 @@ class AIChat(commands.Cog):
             len(reply),
             time.perf_counter() - start,
         )
+        if "```" in reply:
+            logger.info("AI reply contained code, sending a refusal instead")
+            return random.choice(CODE_REFUSALS)
         return reply
 
 

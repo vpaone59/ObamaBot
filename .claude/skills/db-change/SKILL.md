@@ -1,6 +1,6 @@
 ---
 name: db-change
-description: Change the ObamaBot database schema safely. Use when adding or changing a table, column or index in database/init_create.sql.
+description: Change the ObamaBot database schema or queries safely. Use when adding or changing a table, column or index in database/init_create.sql, or a database helper in utils/.
 ---
 
 # Database change
@@ -22,9 +22,11 @@ ALTER TABLE feature_things ADD COLUMN IF NOT EXISTS note TEXT;
 
 ## Helpers
 
-Database access lives in `utils/`, using the pool:
+Database access lives in `utils/`, using the pool. `with conn` commits or rolls back, and `finally` returns the connection:
 
 ```python
+from .db_helper import get_database_connection, return_database_connection
+
 conn = get_database_connection()
 try:
     with conn, conn.cursor() as cursor:

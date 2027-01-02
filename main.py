@@ -23,6 +23,31 @@ DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 PREFIX = os.getenv("PREFIX")
 DEV_GUILD_ID = os.getenv("DEV_GUILD_ID")
 
+# The database may still be starting when the bot does, e.g. after a server reboot
+DATABASE_CONNECT_ATTEMPTS = 24
+DATABASE_RETRY_SECONDS = 5
+
+
+async def connect_to_database() -> None:
+    """
+    Open the connection pool, retrying while the database starts up.
+    Raises psycopg2.OperationalError if the last attempt fails.
+    """
+    for attempt in range(1, DATABASE_CONNECT_ATTEMPTS + 1):
+        try:
+            initialize_connection_pool()
+            return
+        except psycopg2.OperationalError:
+            if attempt == DATABASE_CONNECT_ATTEMPTS:
+                raise
+            logger.warning(
+                "Database not ready, retrying in %ds | Attempt %d of %d",
+                DATABASE_RETRY_SECONDS,
+                attempt,
+                DATABASE_CONNECT_ATTEMPTS,
+            )
+            await asyncio.sleep(DATABASE_RETRY_SECONDS)
+
 
 async def main() -> None:
     if not DISCORD_TOKEN:
@@ -36,12 +61,12 @@ async def main() -> None:
         sys.exit(1)
 
     try:
-        initialize_connection_pool()
+        await connect_to_database()
         initialize_database()
         load_command_statuses()
     except (OSError, ValueError, psycopg2.Error):
         logger.exception("Failed to initialize database")
-        return
+        sys.exit(1)
     logger.debug("Database initialization complete")
 
     bot = ObamaBot(PREFIX, dev_guild_id=int(DEV_GUILD_ID) if DEV_GUILD_ID else None)
